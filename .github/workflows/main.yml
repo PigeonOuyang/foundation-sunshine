@@ -1922,6 +1922,14 @@ jobs:
             .github/spaceos-release-notes.md
           persist-credentials: false
 
+      - name: Collect upstream release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORK_REPO: ${{ github.repository }}
+          COMMIT: ${{ needs.setup_release.outputs.release_commit }}
+        run: python3 scripts/ci/upstream-release-notes.py --fork "$FORK_REPO" --upstream AlkaidLab/foundation-sunshine --commit "$COMMIT" --output upstream-notes.md
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: sunshine-windows-r${{ github.run_number }}
@@ -1943,6 +1951,10 @@ jobs:
             BODY="$(cat .github/spaceos-release-notes.md)"
             export BODY
           fi
+          if [ -s upstream-notes.md ]; then
+            BODY="${BODY:-}"$'\n\n---\n\n'"$(cat upstream-notes.md)"
+            export BODY
+          fi
           bash scripts/ci/publish-prerelease.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The stable release: a full release marked Latest, created directly with the bot token so that its `release: published` event starts the
@@ -1962,6 +1974,10 @@ jobs:
           set -euo pipefail
           if [ -f .github/spaceos-release-notes.md ]; then
             BODY="$(cat .github/spaceos-release-notes.md)"
+            export BODY
+          fi
+          if [ -s upstream-notes.md ]; then
+            BODY="${BODY:-}"$'\n\n---\n\n'"$(cat upstream-notes.md)"
             export BODY
           fi
           bash scripts/ci/publish-stable.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
