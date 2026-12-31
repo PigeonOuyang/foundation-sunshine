@@ -55,6 +55,20 @@ In Moonlight V+ Qt, right-click the host card and select **Host physical display
 Supporting clients can also control rotation, Windows scaling, and session resolution. Per-client display settings do not create isolated Windows desktops.
 
 
+### Single-window streaming and SpaceOS Stage
+
+**Move a single Windows window out of the streamed desktop into its own SpaceOS spatial window.** The host supports per-window capture and window session management, and creates and activates the **SpaceOS Stage** independent virtual display (`5400x3600@90Hz` in the current implementation) on demand when a matching client drags a window out. When the last window stream ends, or the stream is paused or disconnected, the host releases the display; it does not change other displays' resolution, refresh rate, or layout, and desktop scaling follows the primary display.
+
+The independent virtual display control interface added to ZakoVDD is a generic capability that is not tied to SpaceOS and will be proposed upstream to ZakoVDD as a PR. Until it is merged and released upstream, using single-window streaming currently requires installing a ZakoVDD driver with this independent virtual display control interface and using the matching Moonlight SpaceOS single-window streaming client. Without the matching driver or client, SpaceOS Stage is not created automatically and window streaming stays on the current display.
+
+**Enable and check:**
+
+1. Install a ZakoVDD driver with the independent virtual display control interface and confirm it loaded successfully. Single-window capture uses WGC and requires Sunshine to run in user mode.
+2. Connect from the Moonlight SpaceOS client, open the window list, and confirm window names, icons, and previews appear.
+3. Drag a window out past the edge of the streamed picture and confirm SpaceOS Stage is created with the window fully inside it.
+4. End that window session or end/pause the stream, then confirm SpaceOS Stage is released and other displays keep their original layout and modes.
+
+
 ## Capture encoding and performance
 
 Zako Direct takes frames directly from the virtual display. Supported paths borrow GPU frames to reduce capture-stage copies; copying is used when handoff is unavailable, and Desktop Duplication is a fallback if direct capture initialization fails.
