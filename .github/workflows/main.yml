@@ -35,7 +35,7 @@ on:
         type: boolean
         default: false
       publish_stable:
-        description: 'Publish this master build as the stable release: compiled as channel stable and created as a full release marked Latest, never as a pre-release (master only; on another branch it is a rehearsal that builds the stable binaries and publishes nothing)'
+        description: 'Publish this master build as the stable release: compiled as channel stable and created as a full release marked Latest. If the matching upstream release is a pre-release, this release is published as a pre-release with the beta channel instead (master only; on another branch it is a rehearsal that builds and publishes nothing)'
         type: boolean
         default: false
       build_setup_ui_from_submodule:
@@ -402,6 +402,8 @@ jobs:
           PUBLISH_STABLE: ${{ inputs.publish_stable }}
           REF_NAME: ${{ github.ref_name }}
           COMMIT: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          FORK_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ "$PUBLISH" = true ] && [ "$PUBLISH_STABLE" = true ]; then
@@ -414,17 +416,30 @@ jobs:
               exit 1
             fi
             python3 scripts/ci/release-info.py --output "$GITHUB_OUTPUT"
+            UPSTREAM_PRERELEASE=false
+            if [ "$PUBLISH_STABLE" = true ]; then
+              upstream_state="$(mktemp)"
+              if python3 scripts/ci/upstream-release-notes.py --fork "$FORK_REPO" --upstream AlkaidLab/foundation-sunshine --commit "$COMMIT" --state-output "$upstream_state" >/dev/null 2>&1; then
+                if grep -qx 'prerelease=true' "$upstream_state"; then
+                  UPSTREAM_PRERELEASE=true
+                fi
+              fi
+              rm -f "$upstream_state"
+            fi
             {
               echo "publish_release=true"
               echo "release_body=Manual publish (master)"
               echo "release_commit=$COMMIT"
               echo "release_generate_release_notes=true"
-              if [ "$PUBLISH_STABLE" = true ]; then
+              if [ "$PUBLISH_STABLE" = true ] && [ "$UPSTREAM_PRERELEASE" != true ]; then
                 echo "channel=stable"
                 echo "stable=true"
               else
                 echo "channel=beta"
                 echo "stable=false"
+                if [ "$PUBLISH_STABLE" = true ]; then
+                  echo "::notice title=Publish::对应上游 Release 为预发布，本次发布同样标记为 Pre-release"
+                fi
               fi
             } >> "$GITHUB_OUTPUT"
             exit 0

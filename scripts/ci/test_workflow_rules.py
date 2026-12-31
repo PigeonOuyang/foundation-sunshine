@@ -77,8 +77,35 @@ class PublishTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = pathlib.Path(tmp) / "output"
             output.touch()
-            result = subprocess.run(["bash", "-c", step(self.setup, name)["run"]], cwd=root, capture_output=True, text=True,
-                                    env=dict(os.environ, GITHUB_OUTPUT=str(output), COMMIT="a" * 40, **env))
+            bin_dir = pathlib.Path(tmp) / "bin"
+            bin_dir.mkdir()
+            gh = bin_dir / "gh"
+            gh.write_bytes(
+                (
+                    "#!/usr/bin/env bash\n"
+                    "args=\"$*\"\n"
+                    "if [[ \"$args\" == *\"/releases?per_page=20\"* ]]; then\n"
+                    "  if [ \"${FAKE_UPSTREAM_PRERELEASE:-false}\" = true ]; then pre=true; else pre=false; fi\n"
+                    "  printf '[{\"tag_name\":\"v2099.1.1-spaceos\",\"prerelease\":%s,\"draft\":false,\"body\":\"test\",\"html_url\":\"https://example.test\"}]' \"$pre\"\n"
+                    "elif [[ \"$args\" == *\"/commits/\"* ]]; then\n"
+                    "  printf '%040d\\n' 0\n"
+                    "elif [[ \"$args\" == *\"/compare/\"* ]]; then\n"
+                    "  echo ahead\n"
+                    "else\n"
+                    "  exit 1\n"
+                    "fi\n"
+                ).encode("utf-8")
+            )
+            gh.chmod(0o755)
+            path_env = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            result = subprocess.run(
+                ["bash", "-c", step(self.setup, name)["run"]],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                env=dict(os.environ, PATH=path_env, GITHUB_OUTPUT=str(output), COMMIT="a" * 40,
+                         FORK_REPO="PigeonOuyang/foundation-sunshine", **env),
+            )
             values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines() if "=" in line)
         return result, values
 
@@ -108,6 +135,17 @@ class PublishTest(unittest.TestCase):
         # the version and tag are the ones a push of the commit would get
         self.assertEqual(beta["release_tag"], stable["release_tag"])
         self.assertRegex(stable["release_tag"], r"^v\d{4}\.\d+\.\d+-spaceos$")
+
+    def test_a_stable_publish_follows_a_pre_release_upstream_release(self):
+        result, stable = self.run_step(
+            "Setup Release (Manual)",
+            PUBLISH="false",
+            PUBLISH_STABLE="true",
+            REF_NAME="master",
+            FAKE_UPSTREAM_PRERELEASE="true",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((stable["publish_release"], stable["channel"], stable["stable"]), ("true", "beta", "false"))
 
     def test_a_stable_publish_is_master_only_and_a_rehearsal_elsewhere(self):
         result, values = self.run_step("Setup Release (Manual)", PUBLISH="false", PUBLISH_STABLE="true", REF_NAME="fix/x")

@@ -14,7 +14,19 @@
 | 客户端版本 | 配套 PC 端 | 配套虚拟屏驱动 |
 | --- | --- | --- |
 | 原版（`spaceos` 分支） | 可直接使用上游 Foundation Sunshine，无需本 fork | 可直接使用上游 Zako HDR 驱动 |
-| 单窗口串流版（`feature/spaceos-window-streaming` 分支） | 需要本发布包（Foundation Sunshine SpaceOS） | 需要本 fork 的 ZakoVDD 驱动（`v0.18.5-spaceos`） |
+| 单窗口串流版（`feature/spaceos-window-streaming` 分支） | 需要本发布包（Foundation Sunshine SpaceOS） | 需要安装带独立虚拟显示器控制接口的 ZakoVDD 驱动（当前为 `v0.18.5-spaceos`） |
+
+> ZakoVDD 的独立虚拟显示器控制接口是通用能力，不绑定 SpaceOS，后续会提 PR 到上游；在该接口合入上游并发布前，目前想使用单窗口串流只能安装带该接口的 ZakoVDD 驱动，并配合 Moonlight SpaceOS 单窗口串流版客户端使用。
+
+### 配套版本下载
+
+| 组件 | 下载入口 |
+| --- | --- |
+| 客户端（Moonlight V+ SpaceOS） | [PigeonOuyang/moonlight-vplus-for-SpaceOS Releases](https://github.com/PigeonOuyang/moonlight-vplus-for-SpaceOS/releases) |
+| 主机端（Foundation Sunshine SpaceOS） | [PigeonOuyang/foundation-sunshine Releases](https://github.com/PigeonOuyang/foundation-sunshine/releases) |
+| 驱动（ZakoVDD） | [PigeonOuyang/zako-vdd Releases](https://github.com/PigeonOuyang/zako-vdd/releases) |
+
+发布通道跟随对应的上游 Release：上游为预发布（Pre-release）时，本版本同样标记为预发布。
 
 ### 安装说明
 
