@@ -4,6 +4,8 @@
 
 // local includes
 #include "src/logging.h"
+#include "src/platform/windows/window_stage.h"
+#include "settings_topology.h"
 #include "windows_utils.h"
 
 namespace display_device {
@@ -341,6 +343,7 @@ namespace display_device {
       BOOST_LOG(warning) << "Display paths were returned, but no valid display devices could be enumerated.";
       return boost::none;
     }
+    bool skipped_stage_devices { false };
 
     for (const auto &[device_id, data] : topology_data) {
       const auto path_index { representative_path_index(device_id, data) };
@@ -351,6 +354,16 @@ namespace display_device {
 
       const auto &path { display_data->paths[*path_index] };
       const auto name = w_utils::get_friendly_name(path);
+      const bool active = w_utils::is_active(path);
+      const auto display_name = active ? w_utils::get_display_name(path) : std::string {};
+      if (window_stage::is_stage_friendly_name(name) ||
+          (!display_name.empty() && window_stage::is_stage_display_name(display_name))) {
+        // The SpaceOS Stage display is reserved for window streaming; hide it from
+        // Sunshine display enumeration, WebUI display lists and automatic selection.
+        BOOST_LOG(debug) << "Skipping SpaceOS Stage display device " << device_id;
+        skipped_stage_devices = true;
+        continue;
+      }
       const bool physical = w_utils::is_physical_artwork_output(path, name);
 
       if (w_utils::is_active(path)) {
@@ -374,6 +387,11 @@ namespace display_device {
     }
 
     if (available_devices.empty()) {
+      if (skipped_stage_devices) {
+        // Only the hidden SpaceOS Stage display is present; this is a valid empty
+        // streamable-device list, not an enumeration failure.
+        return device_info_map_t {};
+      }
       BOOST_LOG(warning) << "Display paths were returned, but no valid display devices could be enumerated.";
       return boost::none;
     }
@@ -498,7 +516,14 @@ namespace display_device {
 
   bool
   set_topology(const active_topology_t &new_topology) {
-    if (!is_topology_valid(new_topology)) {
+    // The SpaceOS Stage display is a persistent protected display. Sunshine upstream VDD and
+    // display preparation must never disable or remove it from the topology.
+    active_topology_t protected_topology { new_topology };
+    if (!protected_topology.empty()) {
+      ensure_stage_in_topology(protected_topology);
+    }
+
+    if (!is_topology_valid(protected_topology)) {
       BOOST_LOG(error) << "Topology input is invalid!";
       return false;
     }
@@ -509,15 +534,15 @@ namespace display_device {
       return false;
     }
 
-    if (is_topology_the_same(current_topology, new_topology)) {
+    if (is_topology_the_same(current_topology, protected_topology)) {
       BOOST_LOG(debug) << "Same topology provided.";
       return true;
     }
 
-    if (do_set_topology(new_topology)) {
+    if (do_set_topology(protected_topology)) {
       const auto updated_topology { get_current_topology() };
       if (!updated_topology.empty()) {
-        if (is_topology_the_same(new_topology, updated_topology)) {
+        if (is_topology_the_same(protected_topology, updated_topology)) {
           return true;
         }
         else {

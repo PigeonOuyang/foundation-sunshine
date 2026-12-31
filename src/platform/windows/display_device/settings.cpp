@@ -15,6 +15,7 @@
 #include "src/globals.h"
 #include "src/hdr/session_target.h"
 #include "src/logging.h"
+#include "src/platform/windows/window_stage.h"
 #include "src/rtsp.h"
 #include "windows_utils.h"
 
@@ -137,9 +138,33 @@ namespace display_device {
 
     bool
     is_physical_primary_candidate(const std::string &device_id, const std::string &vdd_device_id) {
-      return !device_id.empty() &&
-             device_id != vdd_device_id &&
-             get_display_friendly_name(device_id) != ZAKO_NAME;
+      if (device_id.empty() || device_id == vdd_device_id) {
+        return false;
+      }
+      const auto friendly_name = get_display_friendly_name(device_id);
+      return friendly_name != ZAKO_NAME &&
+             !window_stage::is_stage_friendly_name(friendly_name) &&
+             !window_stage::is_stage_device_id(device_id);
+    }
+
+    /**
+     * @brief Device ids whose modes/HDR states may be changed by Sunshine.
+     *
+     * The protected SpaceOS Stage display is excluded so Sunshine upstream display preparation
+     * never alters its mode or HDR state.
+     */
+    std::unordered_set<std::string>
+    topology_device_ids_excluding_stage(const active_topology_t &topology) {
+      auto device_ids { get_device_ids_from_topology(topology) };
+      for (auto it = device_ids.begin(); it != device_ids.end();) {
+        if (window_stage::is_stage_device_id(*it)) {
+          it = device_ids.erase(it);
+        }
+        else {
+          ++it;
+        }
+      }
+      return device_ids;
     }
 
     std::string
@@ -331,7 +356,7 @@ namespace display_device {
     handle_display_mode_configuration(const boost::optional<resolution_t> &resolution, const boost::optional<refresh_rate_t> &refresh_rate, const device_display_mode_map_t &previous_display_modes, const topology_metadata_t &metadata) {
       // Build a set of device IDs present in current topology to filter out stale entries
       // (e.g. old VDD device IDs lingering in persistent_data after a client switch).
-      const auto valid_device_ids { get_device_ids_from_topology(metadata.current_topology) };
+      const auto valid_device_ids { topology_device_ids_excluding_stage(metadata.current_topology) };
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
 
       if (resolution || refresh_rate) {
@@ -546,7 +571,7 @@ namespace display_device {
     boost::optional<hdr_state_map_t>
     handle_hdr_state_configuration(const boost::optional<bool> &change_hdr_state, const hdr_state_map_t &previous_hdr_states, const topology_metadata_t &metadata, const std::string &force_commit_device_id) {
       // Build valid device ID set from current topology to filter stale entries
-      const auto valid_device_ids { get_device_ids_from_topology(metadata.current_topology) };
+      const auto valid_device_ids { topology_device_ids_excluding_stage(metadata.current_topology) };
       const std::unordered_set<std::string> valid_ids_set(valid_device_ids.begin(), valid_device_ids.end());
 
       if (change_hdr_state) {
@@ -727,6 +752,18 @@ namespace display_device {
       if (!devices) {
         return false;
       }
+
+      // The SpaceOS Stage display is protected: never restore its mode/HDR snapshot.
+      const bool removed_stage_hdr = std::erase_if(data.original_hdr_states, [](const auto &entry) {
+        return window_stage::is_stage_device_id(entry.first);
+      }) > 0;
+      const bool removed_stage_modes = std::erase_if(data.original_modes, [](const auto &entry) {
+        return window_stage::is_stage_device_id(entry.first);
+      }) > 0;
+      if (removed_stage_hdr || removed_stage_modes) {
+        data_modified = true;
+      }
+
       // With no topology switch, keep_live_settings validates the entire clone group.
       const bool keep_vdd = config::video.vdd_keep_enabled &&
                             (!data.privacy_primary.empty() || is_topology_the_same(data.topology.initial, data.topology.modified));
@@ -747,13 +784,30 @@ namespace display_device {
         }
       }
 
+      // The protected SpaceOS Stage display must stay active in restored layouts.
+      ensure_stage_in_topology(restore_topology.initial);
+      ensure_stage_in_topology(restore_topology.modified);
+
       auto result = restore_display_settings(data, restore_topology, data_modified);
       // Fix HDR states for newly enabled devices
       if (!result.newly_enabled_devices.empty()) {
-        const auto current_hdr_states = get_current_hdr_states(get_device_ids_from_topology(result.active_topology));
-        BOOST_LOG(debug) << "Trying to fix HDR states (if needed).";
-        blank_hdr_states(current_hdr_states, result.newly_enabled_devices);
-        set_hdr_states(current_hdr_states);
+        auto active_device_ids = get_device_ids_from_topology(result.active_topology);
+        for (auto it = active_device_ids.begin(); it != active_device_ids.end();) {
+          if (window_stage::is_stage_device_id(*it)) {
+            it = active_device_ids.erase(it);
+          }
+          else {
+            ++it;
+          }
+        }
+        if (!active_device_ids.empty()) {
+          const auto current_hdr_states = get_current_hdr_states(active_device_ids);
+          if (!current_hdr_states.empty()) {
+            BOOST_LOG(debug) << "Trying to fix HDR states (if needed).";
+            blank_hdr_states(current_hdr_states, result.newly_enabled_devices);
+            set_hdr_states(current_hdr_states);
+          }
+        }
       }
 
       return result.success && !partially_failed;
@@ -880,10 +934,26 @@ namespace display_device {
     }
     const auto devices = enum_available_devices_checked();
     if (!devices) return false;
+    std::string primary_device_id;
     const auto primary = std::ranges::find_if(*devices, [](const auto &entry) {
       return entry.second.device_state == device_state_e::primary;
     });
-    if (primary == devices->end()) return false;
+    if (primary != devices->end()) {
+      primary_device_id = primary->first;
+    }
+    else {
+      // The hidden SpaceOS Stage display can be the only/primary active display.
+      for (const auto &group : topology) {
+        for (const auto &device_id : group) {
+          if (is_primary_device(device_id)) {
+            primary_device_id = device_id;
+            break;
+          }
+        }
+        if (!primary_device_id.empty()) break;
+      }
+    }
+    if (primary_device_id.empty()) return false;
 
     persistent_data_t snapshot = persistent_data ? *persistent_data : persistent_data_t {};
     if (snapshot.topology.initial.empty()) snapshot.topology.initial = topology;
@@ -891,7 +961,7 @@ namespace display_device {
     if (snapshot.privacy_primary.empty()) {
       const auto initial_ids = get_device_ids_from_topology(snapshot.topology.initial);
       const bool saved_primary_available = initial_ids.contains(snapshot.original_primary_display) && devices->contains(snapshot.original_primary_display);
-      snapshot.privacy_primary = saved_primary_available ? snapshot.original_primary_display : primary->first;
+      snapshot.privacy_primary = saved_primary_available ? snapshot.original_primary_display : primary_device_id;
     }
     // In exclusive mode this physical device becomes inactive. Replaying it as
     // a working-layout primary during apply_config would make the launch fail.

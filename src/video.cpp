@@ -67,6 +67,8 @@ extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
   #include "platform/windows/display_device/windows_utils.h"
+  #include "platform/windows/window_stage.h"
+  #include "platform/windows/window_stream.h"
 #endif
 
 using namespace std::literals;
@@ -151,10 +153,19 @@ namespace video {
       if (devices.empty()) {
         return true;
       }
-      return std::any_of(std::begin(devices), std::end(devices), [](const auto &device) {
-        return device.second.device_state == display_device::device_state_e::active ||
-               device.second.device_state == display_device::device_state_e::primary;
-      });
+      if (std::any_of(std::begin(devices), std::end(devices), [](const auto &device) {
+            return device.second.device_state == display_device::device_state_e::active ||
+                   device.second.device_state == display_device::device_state_e::primary;
+          })) {
+        return true;
+      }
+#ifdef _WIN32
+      // The SpaceOS Stage display is hidden from enumeration but is still an active display.
+      if (window_stage::find_active_stage()) {
+        return true;
+      }
+#endif
+      return false;
     }
 
     /**
@@ -183,6 +194,13 @@ namespace video {
       if (at_least_one_device_is_active) {
         return true;
       }
+
+#ifdef _WIN32
+      // The SpaceOS Stage display is hidden from enumeration but is still an active display.
+      if (window_stage::find_active_stage()) {
+        return true;
+      }
+#endif
 
       BOOST_LOG(error) << "No display devices are active at the moment! Cannot probe the encoders.";
       telemetry::report_error("E_NO_DISPLAY_FOR_PROBE");
@@ -5054,6 +5072,311 @@ namespace video {
     }
   }
 
+#ifdef _WIN32
+  /**
+   * Build the input touch port for a window-stream session from the target window's
+   * current WGC/DWM visible frame rect (physical desktop coordinates).
+   */
+  input::touch_port_t
+  make_window_touch_port(std::uintptr_t target_hwnd) {
+    input::touch_port_t port {};
+    const auto frame = window_stream::capture_frame_rect(target_hwnd);
+    const int virtual_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    const int virtual_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int virtual_w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    const int virtual_h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    if (!frame.ok || frame.width <= 0 || frame.height <= 0 || virtual_w <= 0 || virtual_h <= 0) {
+      return port;
+    }
+    // abs_mouse()/touch_update() normalize against the whole virtual desktop; the window
+    // frame origin must be relative to that virtual-desktop origin.
+    port.offset_x = frame.x - virtual_x;
+    port.offset_y = frame.y - virtual_y;
+    port.width = frame.width;
+    port.height = frame.height;
+    port.env_width = virtual_w;
+    port.env_height = virtual_h;
+    port.display_width = frame.width;
+    port.display_height = frame.height;
+    port.display_global_offset_x = frame.x;
+    port.display_global_offset_y = frame.y;
+    port.client_offsetX = 0.0f;
+    port.client_offsetY = 0.0f;
+    port.scalar_inv = 1.0f;
+    return port;
+  }
+
+  /**
+   * Compute the encoder size for a window-stream session from the raw WGC window size.
+   * The encoded aspect ratio must match the window frame so the client and the host
+   * converter never letterbox; very large windows are scaled down while preserving aspect.
+   */
+  std::pair<int, int>
+  window_stream_encode_size(int raw_width, int raw_height) {
+    int encode_width = std::max(2, raw_width & ~1);
+    int encode_height = std::max(2, raw_height & ~1);
+    constexpr int max_dimension = 4096;
+    const int longest = std::max(encode_width, encode_height);
+    if (longest > max_dimension) {
+      const double scale = static_cast<double>(max_dimension) / static_cast<double>(longest);
+      encode_width = std::max(2, static_cast<int>(std::lround(encode_width * scale)) & ~1);
+      encode_height = std::max(2, static_cast<int>(std::lround(encode_height * scale)) & ~1);
+    }
+    return {encode_width, encode_height};
+  }
+
+  /**
+   * Dedicated capture/encode loop for a window-stream session (`display_name: winid:<HWND>`).
+   * Unlike the shared monitor capture thread, each window session owns its own WGC item so
+   * multiple window sessions can run side by side. Window resizes rebuild the capture and
+   * recompute the encoding resolution, notifying the client and requesting an IDR frame.
+   */
+  void
+  capture_window_session(
+    safe::mail_t mail,
+    recovery_requests_t &requests,
+    config_t config,
+    std::uint64_t channel_data,
+    std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events,
+    std::stop_token stop) {
+    const auto parsed_target = window_stream::parse_target(config.display_name);
+    if (!parsed_target || !window_stream::is_alive(*parsed_target)) {
+      BOOST_LOG(error) << "Window stream session cannot start: invalid or missing target window for display_name="sv
+                       << config.display_name;
+      return;
+    }
+    const std::uintptr_t target_hwnd = *parsed_target;
+
+    auto shutdown_event = mail->event<bool>(mail::shutdown);
+    auto images = std::make_shared<captured_frame_event_t::element_type>(config::video.minimum_fps_target > 0);
+    auto wake_encoder = images->stop_on(stop);
+    requests.attach(images);
+    if (!images->running()) {
+      return;
+    }
+    auto session_guard = util::fail_guard([&]() {
+      images->stop();
+      shutdown_event->raise(true);
+    });
+
+    const auto encoder_hold = chosen_encoder_slot.acquire_capture();
+    if (!encoder_hold) {
+      BOOST_LOG(error) << "Cannot start window stream capture: no video encoder has been chosen"sv;
+      return;
+    }
+    const auto &encoder = *encoder_hold;
+    requests.request_idr(idr_source_e::startup);
+
+    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
+    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
+    auto resolution_change_event = mail->event<std::pair<std::uint32_t, std::uint32_t>>(mail::resolution_change);
+
+    platf::adjust_thread_priority(platf::thread_priority_e::high);
+
+    int frame_nr = 1;
+    int last_width = 0;
+    int last_height = 0;
+
+    while (!shutdown_event->peek() && images->running()) {
+      if (!window_stream::is_alive(target_hwnd)) {
+        BOOST_LOG(info) << "Window stream target window " << target_hwnd << " was destroyed; ending session"sv;
+        break;
+      }
+
+      config_t display_config = config;
+      display_config.capture_backend_override = "wgc";
+      auto display = platf::display(encoder.platform_formats->dev_type, config.display_name, display_config);
+      if (!display) {
+        BOOST_LOG(error) << "Window stream capture could not initialize WGC for window " << target_hwnd;
+        break;
+      }
+
+      int current_width = 0;
+      int current_height = 0;
+      display->get_capture_size(current_width, current_height);
+      if (current_width <= 0 || current_height <= 0) {
+        BOOST_LOG(warning) << "Window stream capture reported invalid window size "sv << current_width << 'x' << current_height
+                           << ", retrying"sv;
+        std::this_thread::sleep_for(100ms);
+        continue;
+      }
+
+      const auto encode_size = window_stream_encode_size(current_width, current_height);
+      config.width = encode_size.first;
+      config.height = encode_size.second;
+      if (last_width == 0) {
+        last_width = current_width;
+        last_height = current_height;
+        BOOST_LOG(info) << "Window stream initial window size: " << current_width << 'x' << current_height
+                        << ", encoding: " << config.width << 'x' << config.height;
+        resolution_change_event->raise(std::make_pair(
+          static_cast<std::uint32_t>(current_width),
+          static_cast<std::uint32_t>(current_height)));
+      }
+      else if (current_width != last_width || current_height != last_height) {
+        BOOST_LOG(info) << "Window stream window size changed: " << last_width << 'x' << last_height
+                        << " -> " << current_width << 'x' << current_height << " (encoding " << config.width << 'x'
+                        << config.height << ')';
+        last_width = current_width;
+        last_height = current_height;
+        resolution_change_event->raise(std::make_pair(
+          static_cast<std::uint32_t>(current_width),
+          static_cast<std::uint32_t>(current_height)));
+        requests.request_idr(idr_source_e::display);
+      }
+
+      // Publish the touch port for the window's current WGC/DWM frame rect. Window-stream
+      // input uses the real system input path (abs_mouse/touch_update), so the port must map
+      // client-normalized capture coordinates onto the window frame on the stage display.
+      auto last_touch_port = make_window_touch_port(target_hwnd);
+      if (last_touch_port) {
+        touch_port_event->raise(last_touch_port);
+      }
+
+      strip_unusable_pre_encode_filter(*display, config);
+      auto encode_device = make_encode_device(*display, encoder, config);
+      if (!encode_device) {
+        BOOST_LOG(error) << "Window stream encoder device creation failed for window " << target_hwnd;
+        break;
+      }
+
+      hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
+      if (colorspace_is_hdr(encode_device->colorspace)) {
+        if (get_effective_hdr_metadata(display.get(), config, hdr_info->metadata)) {
+          hdr_info->enabled = true;
+        }
+      }
+      hdr_event->raise(std::move(hdr_info));
+
+      // Refresh the touch port while the session runs (window move/resize/restore/return).
+      std::atomic_bool touch_port_stop { false };
+      std::thread touch_port_thread([&]() {
+        auto last = last_touch_port;
+        while (!touch_port_stop.load() && !shutdown_event->peek() && images->running()) {
+          for (int i = 0; i < 5 && !touch_port_stop.load() && !shutdown_event->peek() && images->running(); ++i) {
+            std::this_thread::sleep_for(5ms);
+          }
+          if (touch_port_stop.load() || shutdown_event->peek() || !images->running()) {
+            break;
+          }
+          const auto port = make_window_touch_port(target_hwnd);
+          if (!port) {
+            continue;
+          }
+          if (port.offset_x != last.offset_x || port.offset_y != last.offset_y ||
+              port.width != last.width || port.height != last.height ||
+              port.env_width != last.env_width || port.env_height != last.env_height ||
+              port.display_global_offset_x != last.display_global_offset_x ||
+              port.display_global_offset_y != last.display_global_offset_y) {
+            last = port;
+            touch_port_event->raise(port);
+          }
+        }
+      });
+      auto touch_port_join = util::fail_guard([&]() {
+        touch_port_stop.store(true);
+        if (touch_port_thread.joinable()) {
+          touch_port_thread.join();
+        }
+      });
+
+      safe::signal_t reinit_event;
+      std::atomic_bool capture_stop { false };
+      bool display_cursor = true;
+      std::thread capture_thread([&]() {
+        std::list<std::shared_ptr<platf::img_t>> imgs(12);
+        auto pull_free_image = [&](std::shared_ptr<platf::img_t> &img_out) -> bool {
+          img_out.reset();
+          while (!capture_stop.load() && images->running() && !shutdown_event->peek()) {
+            for (auto it = imgs.begin(); it != imgs.end(); ++it) {
+              if (*it && it->use_count() == 1) {
+                img_out = *it;
+                if (it != imgs.begin()) {
+                  imgs.erase(it);
+                  imgs.push_front(img_out);
+                }
+                break;
+              }
+            }
+            if (!img_out) {
+              for (auto it = imgs.begin(); it != imgs.end(); ++it) {
+                if (!*it) {
+                  *it = display->alloc_img();
+                  img_out = *it;
+                  if (it != imgs.begin()) {
+                    imgs.erase(it);
+                    imgs.push_front(img_out);
+                  }
+                  break;
+                }
+              }
+            }
+            if (img_out) {
+              img_out->frame_timestamp.reset();
+              img_out->pipeline_trace.reset();
+              return true;
+            }
+            std::this_thread::sleep_for(1ms);
+          }
+          return false;
+        };
+        auto push_captured_image = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
+          if (!images->running() || shutdown_event->peek() || capture_stop.load()) {
+            return false;
+          }
+          if (frame_captured) {
+            if (perf::frame_rate_collection_epoch()) {
+              perf::record_capture_frame(config.perf_session_id, display->frame_rate_source());
+            }
+            images->raise(captured_frame_t { .image = std::move(img) });
+          }
+          return true;
+        };
+        while (!capture_stop.load() && images->running() && !shutdown_event->peek()) {
+          const auto status = display->capture(push_captured_image, pull_free_image, &display_cursor);
+          if (status == platf::capture_e::reinit) {
+            reinit_event.raise(true);
+            break;
+          }
+          if (status == platf::capture_e::timeout) {
+            std::this_thread::sleep_for(1ms);
+            continue;
+          }
+          // error/ok/interrupted: wake the encoder loop so it can end or rebuild the capture.
+          reinit_event.raise(true);
+          break;
+        }
+      });
+
+      encode_run(
+        frame_nr,
+        mail, requests, images,
+        config, display,
+        std::move(encode_device),
+        reinit_event, encoder,
+        channel_data, dynamic_param_events);
+
+      capture_stop.store(true);
+      capture_thread.join();
+      while (images->peek()) {
+        (void) images->pop(0ms);
+      }
+
+      if (shutdown_event->peek() || !images->running()) {
+        break;
+      }
+      if (!window_stream::is_alive(target_hwnd)) {
+        BOOST_LOG(info) << "Window stream target window " << target_hwnd << " was destroyed; ending session"sv;
+        break;
+      }
+      if (!reinit_event.peek()) {
+        break;
+      }
+      reinit_event.reset();
+    }
+  }
+#endif
+
   void
   capture(
     safe::mail_t mail,
@@ -5070,6 +5393,12 @@ namespace video {
       BOOST_LOG(error) << "Cannot start capture: no video encoder has been chosen (the encoder probe has not succeeded)"sv;
       return;
     }
+#ifdef _WIN32
+    if (window_stream::is_window_target(config.display_name)) {
+      capture_window_session(std::move(mail), requests, std::move(config), channel_data, std::move(dynamic_param_events), stop);
+      return;
+    }
+#endif
 #ifdef _WIN32
     if (config.videoFormat == static_cast<int>(LI_PYROWAVE_VIDEO_FORMAT)) {
       // PyroWave uses the same shared capture coordinator and encoder-loop

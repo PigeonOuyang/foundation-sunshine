@@ -6,6 +6,7 @@
 #include "src/display_device/to_string.h"
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/platform/windows/window_stage.h"
 
 namespace display_device {
 
@@ -48,7 +49,13 @@ namespace display_device {
           // 检查设备是否可用且是inactive状态
           auto device_it = available_devices.find(device_id);
           if (device_it == available_devices.end()) {
-            BOOST_LOG(debug) << "Device from initial topology not available: " << device_id;
+            if (window_stage::is_stage_device_id(device_id)) {
+              BOOST_LOG(debug) << "Augmenting topology with protected SpaceOS Stage display: " << device_id;
+              augmented_topology.push_back({ device_id });
+            }
+            else {
+              BOOST_LOG(debug) << "Device from initial topology not available: " << device_id;
+            }
             continue;
           }
 
@@ -136,6 +143,22 @@ namespace display_device {
     }
 
     /**
+     * @brief Keep the protected SpaceOS Stage display in a non-empty topology.
+     */
+    void
+    ensure_stage_preserved(active_topology_t &topology) {
+      if (topology.empty()) {
+        return;
+      }
+      const auto stage_device_id = window_stage::find_stage_device_id();
+      if (stage_device_id.empty() || is_device_found_in_active_topology(stage_device_id, topology)) {
+        return;
+      }
+      BOOST_LOG(debug) << "Keeping protected SpaceOS Stage display in topology: " << stage_device_id;
+      topology.push_back({ stage_device_id });
+    }
+
+    /**
      * @brief Compute the final topology based on the information we have.
      * @param device_prep The device preparation setting from user configuration.
      * @param primary_device_requested  Indicates that the user did NOT specify device id to be used.
@@ -200,22 +223,37 @@ namespace display_device {
         }
       }
 
-      return final_topology ? *final_topology : topology;
+      auto result_topology { final_topology ? *final_topology : topology };
+      ensure_stage_preserved(result_topology);
+      return result_topology;
     }
 
   }  // namespace
 
+  void
+  ensure_stage_in_topology(active_topology_t &topology) {
+    ensure_stage_preserved(topology);
+  }
+
   std::unordered_set<std::string>
   remove_vdd_from_topology(active_topology_t &topology, const device_info_map_t &available_devices, bool keep_existing_vdd) {
     std::unordered_set<std::string> removed_device_ids;
+    const auto stage_device_id { window_stage::find_stage_device_id() };
 
     for (auto &group : topology) {
       auto new_end = std::remove_if(group.begin(), group.end(),
-        [&removed_device_ids, &available_devices, keep_existing_vdd](const std::string &device_id) {
+        [&removed_device_ids, &available_devices, keep_existing_vdd, &stage_device_id](const std::string &device_id) {
           // First check if device exists in available devices
           // Note: available_devices includes inactive devices, so inactive devices will pass this check
           const auto device = available_devices.find(device_id);
-          
+
+          // The SpaceOS Stage display is intentionally hidden from enumeration, so it
+          // must never be treated as a disconnected device and removed from a restore topology.
+          if ((!stage_device_id.empty() && device_id == stage_device_id) ||
+              (device != available_devices.end() && window_stage::is_stage_friendly_name(device->second.friendly_name))) {
+            return false;
+          }
+
           if (device == available_devices.end()) {
             // Device doesn't exist in available devices at all - remove it
             // This means the device was truly destroyed (e.g., VDD uninstalled, physical display disconnected)
@@ -311,7 +349,12 @@ namespace display_device {
       return false;
     }
 
-    const auto device_ids = get_device_ids_from_topology(topology);
+    std::unordered_set<std::string> device_ids;
+    for (const auto &device_id : get_device_ids_from_topology(topology)) {
+      if (!window_stage::is_stage_device_id(device_id)) {
+        device_ids.insert(device_id);
+      }
+    }
     return device_ids.size() == 1 && device_ids.contains(vdd_device_id);
   }
 

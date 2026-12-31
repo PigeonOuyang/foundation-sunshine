@@ -186,6 +186,9 @@ namespace rtsp_stream {
 #ifdef _WIN32
     std::shared_ptr<usb_stream_tunnel::video_channel> direct_usb_video;
 #endif
+    // Keeps a window-streaming target on the SpaceOS Stage display (reference counted across sessions on the same window)
+    // for as long as the launch ticket or streaming session is alive.
+    std::shared_ptr<void> window_stream_lease;
   };
 
   launch_ticket_register_e
@@ -210,6 +213,10 @@ namespace rtsp_stream {
    */
   void
   launch_session_clear(uint32_t launch_session_id);
+
+  /** Drop pending `winid:` launch tickets without waiting for their timeout. */
+  std::size_t
+  clear_window_stream_launch_sessions();
 
   /**
    * @brief Get the number of active sessions.

@@ -3,6 +3,7 @@
 #include "src/display_device/to_string.h"
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/platform/windows/window_stage.h"
 #include "windows_utils.h"
 
 namespace display_device {
@@ -95,8 +96,22 @@ namespace display_device {
       return false;
     }
 
+    // Never alter the HDR state of the protected SpaceOS Stage display.
+    hdr_state_map_t effective_states;
+    for (const auto &[device_id, state] : states) {
+      if (window_stage::is_stage_device_id(device_id)) {
+        BOOST_LOG(debug) << "Ignoring HDR state change for protected SpaceOS Stage display: " << device_id;
+        continue;
+      }
+      effective_states.emplace(device_id, state);
+    }
+    if (effective_states.empty()) {
+      BOOST_LOG(debug) << "No HDR state changes for non-stage displays";
+      return true;
+    }
+
     std::unordered_set<std::string> device_ids;
-    for (const auto &[device_id, _] : states) {
+    for (const auto &[device_id, _] : effective_states) {
       if (!device_ids.insert(device_id).second) {
         // Sanity check since, it's technically not possible with unordered map to have duplicate keys
         BOOST_LOG(error) << "Duplicate device id provided: " << device_id << "!";
@@ -110,7 +125,7 @@ namespace display_device {
       return false;
     }
 
-    if (!do_set_states(states)) {
+    if (!do_set_states(effective_states)) {
       do_set_states(original_states);  // return value does not matter
       return false;
     }

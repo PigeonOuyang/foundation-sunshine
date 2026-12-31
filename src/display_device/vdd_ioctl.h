@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "vdd_display_ioctl.h"
+
 namespace display_device::vdd_ioctl {
 
   /**
@@ -126,6 +128,16 @@ namespace display_device::vdd_ioctl {
    * @return tri-state result; see `enum class result`.
    */
   result send_command(const std::wstring &command);
+
+  /**
+   * @brief Send an independent virtual display control request (IOCTL_VDD_DISPLAY_CONTROL).
+   *
+   * The request header fields Size/ModeCount are filled from the supplied mode list.
+   * Used by SpaceOS Stage lifecycle management (on-demand creation and deactivation).
+   */
+  result send_display_control(const VDD_DISPLAY_REQUEST &request,
+                              const std::vector<VDD_DISPLAY_MODE> &modes,
+                              VDD_DISPLAY_RESPONSE &response);
 
   /**
    * @brief Cheap liveness probe used to decide whether the IOCTL transport

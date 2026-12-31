@@ -19,6 +19,7 @@ extern "C" const GUID GUID_DEVINTERFACE_ZAKO_VDD_CONTROL = ZAKO_VDD_CONTROL_GUID
 
 #include <iomanip>
 #include <algorithm>
+#include <cstring>
 #include <cwchar>
 #include <vector>
 
@@ -350,6 +351,55 @@ namespace display_device::vdd_ioctl {
       return result::failed;
     }
 
+    return result::success;
+  }
+
+  result
+  send_display_control(const VDD_DISPLAY_REQUEST &request,
+                       const std::vector<VDD_DISPLAY_MODE> &modes,
+                       VDD_DISPLAY_RESPONSE &response) {
+    if (modes.size() > VDD_DISPLAY_MAX_MODES) {
+      return result::failed;
+    }
+
+    device_handle dev;
+    switch (dev.open()) {
+      case device_handle::open_result::success:
+        break;
+      case device_handle::open_result::interface_missing:
+        return result::interface_missing;
+      case device_handle::open_result::failed:
+        return result::failed;
+    }
+
+    VDD_DISPLAY_REQUEST header = request;
+    header.ModeCount = static_cast<UINT32>(modes.size());
+    header.Size = static_cast<UINT32>(sizeof(VDD_DISPLAY_REQUEST) + modes.size() * sizeof(VDD_DISPLAY_MODE));
+
+    std::vector<std::uint8_t> input(header.Size);
+    std::memcpy(input.data(), &header, sizeof(header));
+    if (!modes.empty()) {
+      std::memcpy(input.data() + sizeof(header), modes.data(), modes.size() * sizeof(VDD_DISPLAY_MODE));
+    }
+
+    response = {};
+    DWORD bytes_returned = 0;
+    const BOOL ok = DeviceIoControl(
+      dev.get(),
+      IOCTL_VDD_DISPLAY_CONTROL,
+      input.data(),
+      static_cast<DWORD>(input.size()),
+      &response,
+      sizeof(response),
+      &bytes_returned,
+      nullptr);
+
+    if (!ok || bytes_returned < sizeof(response)) {
+      BOOST_LOG(warning) << "vdd_ioctl: DeviceIoControl(IOCTL_VDD_DISPLAY_CONTROL op="
+                         << header.Operation << ") failed (err=" << GetLastError()
+                         << ", returned=" << bytes_returned << ')';
+      return result::failed;
+    }
     return result::success;
   }
 

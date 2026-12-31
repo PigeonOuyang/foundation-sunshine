@@ -779,6 +779,14 @@ namespace platf {
       return {};
     }
 
+    // Dimensions of the image this backend produces. Differs from width/height
+    // for window capture, where the captured window has its own size.
+    virtual void
+    get_capture_size(int &capture_width, int &capture_height) const {
+      capture_width = width;
+      capture_height = height;
+    }
+
     display_t() noexcept:
         offset_x { 0 },
         offset_y { 0 },

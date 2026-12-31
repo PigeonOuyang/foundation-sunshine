@@ -30,6 +30,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE: DWORD {
 
 #include "display.h"
 #include "vdd_capture_policy.h"
+#include "window_stage.h"
 #include "display_device/windows_utils.h"
 #include "misc.h"
 #include "src/config.h"
@@ -697,7 +698,11 @@ namespace platf::dxgi {
 
     auto adapter_name = from_utf8(config::video.adapter_name);
     const bool is_rdp_session = display_device::w_utils::is_current_session_rdp();
-    auto output_name = is_rdp_session && !is_running_as_system_user ? std::wstring {} : from_utf8(display_name);
+    // A window-stream session captures a single HWND through WGC. It still needs an
+    // adapter/device to create the WGC item, but must not probe DXGI Desktop Duplication:
+    // the primary display session already owns the only duplicator on that output.
+    const bool window_stream_target = display_name.rfind("winid:", 0) == 0;
+    auto output_name = (is_rdp_session && !is_running_as_system_user) || window_stream_target ? std::wstring {} : from_utf8(display_name);
     display_device_name.clear();
 
     if (is_rdp_session && output_name.empty()) {
@@ -758,7 +763,8 @@ namespace platf::dxgi {
             continue;
           }
 
-          const bool output_accepted = (is_rdp_session && !is_running_as_system_user) ||
+          const bool output_accepted = window_stream_target ||
+                                       (is_rdp_session && !is_running_as_system_user) ||
                                        ((is_rdp_session || desc.AttachedToDesktop) && test_dxgi_duplication(adapter_tmp, output_tmp, false));
 
           if (output_accepted) {
@@ -1343,6 +1349,13 @@ namespace platf {
     // Recover ConsentPromptBehaviorAdmin if Sunshine previously crashed during WGC capture (runs only once)
     dxgi::recover_secure_desktop();
 
+    // The SpaceOS Stage virtual display is reserved for window streaming and must never
+    // become a streamable/capturable display target.
+    if (window_stage::is_stage_display_name(display_name)) {
+      BOOST_LOG(warning) << "Refusing to capture the SpaceOS Stage window display: " << display_name;
+      return nullptr;
+    }
+
     // Every capture method below produces DXGI textures or system memory. An encoder that asks for another kind of memory (the Vulkan encoder, tried during
     // the encoder probe) has no capture method here, which is an ordinary answer of the probe and not a failure of the display.
     if (hwdevice_type != mem_type_e::dxgi && hwdevice_type != mem_type_e::system) {
@@ -1496,6 +1509,13 @@ namespace platf {
         output->GetDesc(&desc);
 
         auto device_name = to_utf8(desc.DeviceName);
+
+        // The SpaceOS Stage virtual display is a window-streaming stage only; keep it out of
+        // the main streaming/WebUI display list and auto-selection.
+        if (window_stage::is_stage_display_name(device_name)) {
+          BOOST_LOG(debug) << "[Display] Skipping SpaceOS Stage virtual display: " << device_name;
+          continue;
+        }
 
         auto width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
         auto height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;

@@ -264,6 +264,18 @@ namespace rtsp_stream {
   }
 
   std::size_t
+  launch_session_manager_t::erase_window_stream_sessions() {
+    std::lock_guard lock { _impl->mutex };
+    return std::erase_if(_impl->tickets, [](const auto &ticket) {
+      if (!ticket.session) {
+        return false;
+      }
+      const auto it = ticket.session->env.find("SUNSHINE_CLIENT_DISPLAY_NAME");
+      return it != ticket.session->env.end() && it->to_string().rfind("winid:", 0) == 0;
+    });
+  }
+
+  std::size_t
   launch_session_manager_t::size(clock_t::time_point now) {
     std::lock_guard lock { _impl->mutex };
     _impl->prune_locked(now);

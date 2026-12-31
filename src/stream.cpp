@@ -69,6 +69,9 @@ extern "C" {
 #include "haptics/authored_ir_extended.h"
 #include "haptics/wire.h"
 #include "input.h"
+#ifdef _WIN32
+  #include "platform/windows/window_stream.h"
+#endif
 #include "launch_splash/launch_splash.h"
 #include "logging.h"
 #include "mic_mixer.h"
@@ -777,6 +780,7 @@ namespace stream {
     std::shared_ptr<void> touch_keyboard_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
     std::shared_ptr<std::atomic_bool> display_request_alive;
+    std::shared_ptr<void> window_stream_lease;
 
     // 保存 launch_session 的关键字段，用于动态参数更新
     bool enable_sops { false };
@@ -2176,6 +2180,14 @@ namespace stream {
       BOOST_LOG(info) << "Dynamic resolution change requested: " << old_width << "x" << old_height
                       << " -> " << new_width << "x" << new_height;
 
+#ifdef _WIN32
+      if (window_stream::is_window_target(session->config.monitor.display_name)) {
+        // Window-stream sessions derive their encoding resolution from the captured window, not the display stack.
+        BOOST_LOG(info) << "Ignoring dynamic display resolution change for window-stream session"sv;
+        return;
+      }
+#endif
+
       constexpr int MAX_RESOLUTION = 16384;
       if (new_width <= 0 || new_width > MAX_RESOLUTION || new_height <= 0 || new_height > MAX_RESOLUTION) {
         BOOST_LOG(warning) << "Invalid resolution value: " << new_width << "x" << new_height;
@@ -2667,6 +2679,7 @@ namespace stream {
     auto next_host_session_poll = std::chrono::steady_clock::time_point {};
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
+      bool has_window_stream_session = false;
       bool has_ds5_haptics_session = false;
 
       {
@@ -2711,6 +2724,11 @@ namespace stream {
           // Remember if we have a session that's waiting for a peer to connect to the
           // control stream. This ensures the clients are properly notified even when
           // the app terminates before they finish connecting.
+#ifdef _WIN32
+          if (window_stream::is_window_target(session->config.monitor.display_name)) {
+            has_window_stream_session = true;
+          }
+#endif
           if (!session->control.peer) {
             has_session_awaiting_peer = true;
           }
@@ -2883,7 +2901,12 @@ namespace stream {
       }
 
       // Don't break until any pending sessions either expire or connect
-      if (proc::proc.running() == 0 && !has_session_awaiting_peer) {
+#ifdef _WIN32
+      const bool has_window_stream_lease = window_stream::has_active_leases();
+#else
+      const bool has_window_stream_lease = false;
+#endif
+      if (proc::proc.running() == 0 && !has_session_awaiting_peer && !has_window_stream_session && !has_window_stream_lease) {
         BOOST_LOG(info) << "Process terminated"sv;
         break;
       }
@@ -5136,7 +5159,15 @@ namespace stream {
 #endif
           }
 
-          if (restore_display_state) {
+#ifdef _WIN32
+          const bool window_stream_session = window_stream::is_window_target(session.config.monitor.display_name);
+#else
+          const bool window_stream_session = false;
+#endif
+          if (window_stream_session) {
+            // Window-stream sessions never prepared display/VDD/mode state and must not restore it.
+          }
+          else if (restore_display_state) {
             enter(streaming::join_stage_e::display_restore);
             display_device::session_t::get().restore_state_if_no_session_starting();
           }
@@ -5149,7 +5180,7 @@ namespace stream {
           enter(streaming::join_stage_e::platform_stop);
           platf::streaming_will_stop();
 
-          if (config::stream.stop_on_last_video_session &&
+          if (!window_stream_session && config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
             // An app without a process of its own, like the Desktop entry, has nothing to keep,
@@ -5164,6 +5195,7 @@ namespace stream {
       session.nvidia_vsync_lease.reset();
       session.touch_keyboard_lease.reset();
       session.privacy_lease.reset();
+      session.window_stream_lease.reset();
       perf::end_session(session.launch_session_id);
       {
         // what the clipboard did in this session, as fixed words (counts and the offer decision only; never content)
@@ -5262,6 +5294,13 @@ namespace stream {
           observation.add("input.penBarrelRoll", "1");
           nvhttp::observe_client_family(client_uuid, observation);
         });
+#ifdef _WIN32
+      if (const auto parsed = window_stream::parse_target(session.config.monitor.display_name)) {
+        // Window-stream sessions use the real system input path; only make sure the target
+        // window is placed on the SpaceOS Stage slot and focused.
+        window_stream::place_on_stage_and_focus(*parsed);
+      }
+#endif
 
       bool first_video_session { false };
       bool video_session_registered { false };
@@ -5457,6 +5496,7 @@ namespace stream {
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
       session->display_request_alive = launch_session.display_request_alive;
+      session->window_stream_lease = launch_session.window_stream_lease;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
       if (!launch_session.control_only) session->privacy_lease = launch_session.privacy_lease;

@@ -206,8 +206,8 @@ namespace platf::dxgi {
 
     // Size of the image capture delivers. WGC window capture returns the window
     // size, which differs from the monitor size held in width/height.
-    virtual void
-    get_capture_size(int &capture_width, int &capture_height) const {
+    void
+    get_capture_size(int &capture_width, int &capture_height) const override {
       capture_width = width;
       capture_height = height;
     }
@@ -549,6 +549,8 @@ namespace platf::dxgi {
 
   public:
     HWND captured_window_hwnd { nullptr };  // Store window handle if capturing a window
+    bool window_stream_target { false };  // `display_name: winid:<HWND>` session target
+    bool window_paused { false };  // Target minimized/hidden; capture waits for restore
     std::string desired_window_title;  // Store desired window title (for logging/debugging)
     int window_capture_width { 0 };  // Actual window capture width (may differ from display width)
     int window_capture_height { 0 };  // Actual window capture height (may differ from display height)
@@ -570,6 +572,12 @@ namespace platf::dxgi {
      */
     bool
     is_window_valid() const;
+
+    /**
+     * @brief Whether the capture item size differs from the size this capture was built with.
+     */
+    bool
+    window_item_size_changed() const;
   };
 
   /**
@@ -579,6 +587,12 @@ namespace platf::dxgi {
     wgc_capture_t dup;
 
   public:
+    void
+    get_capture_size(int &capture_width, int &capture_height) const override {
+      capture_width = dup.window_capture_width > 0 ? dup.window_capture_width : width;
+      capture_height = dup.window_capture_height > 0 ? dup.window_capture_height : height;
+    }
+
     int
     init(const ::video::config_t &config, const std::string &display_name);
     std::shared_ptr<img_t>

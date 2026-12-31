@@ -17,6 +17,7 @@
 // local includes
 #include "display.h"
 #include "misc.h"
+#include "window_stream.h"
 #include "src/config.h"
 #include "src/globals.h"
 #include "src/log_text.h"
@@ -445,6 +446,8 @@ namespace platf::dxgi {
    */
   int
   wgc_capture_t::init(display_base_t *display, const ::video::config_t &config) {
+    window_stream_target = false;
+    window_paused = false;
     frame_counter = display->frame_rate_source();
     frame_counter->kind.store(perf::capture_source_kind_e::wgc_arrivals, std::memory_order_relaxed);
     // WGC is not supported in service mode (running as SYSTEM user)
@@ -504,9 +507,22 @@ namespace platf::dxgi {
     // Determine capture target: window or display
     bool capture_window = false;
     std::string window_title;
+    HWND window_stream_hwnd = nullptr;
 
+    // Priority 0: explicit per-session window target `display_name: winid:<HWND>`.
+    // This path must not maximize, show on the desktop, or touch global window_title config.
+    if (const auto parsed = window_stream::parse_target(config.display_name)) {
+      HWND target_hwnd = reinterpret_cast<HWND>(*parsed);
+      if (!IsWindow(target_hwnd)) {
+        BOOST_LOG(error) << "Window stream target is no longer valid: "sv << *parsed;
+        return -1;
+      }
+      window_stream_hwnd = target_hwnd;
+      window_stream_target = true;
+      capture_window = true;
+    }
     // Priority 1: Check capture_target configuration from global config
-    if (config::video.capture_target == "window") {
+    else if (config::video.capture_target == "window") {
       capture_window = true;
       window_title = config::video.window_title;
       desired_window_title = window_title;
@@ -564,7 +580,15 @@ namespace platf::dxgi {
     }
 
     if (capture_window) {
-      if (window_title.empty()) {
+      HWND target_hwnd = nullptr;
+      if (window_stream_hwnd) {
+        target_hwnd = window_stream_hwnd;
+        wchar_t actual_title[256] = {};
+        GetWindowTextW(target_hwnd, actual_title, std::size(actual_title));
+        BOOST_LOG(info) << "Capturing window stream target: "sv << logging::quoted_name(platf::to_utf8(actual_title))
+                        << " (hwnd="sv << reinterpret_cast<std::uintptr_t>(target_hwnd) << ")"sv;
+      }
+      else if (window_title.empty()) {
         BOOST_LOG(warning) << "Window capture requested but window_title is empty and no app is running. Falling back to display capture."sv;
         capture_window = false;
       }
@@ -572,14 +596,14 @@ namespace platf::dxgi {
         // Retry window lookup with timeout - window might be starting up
         constexpr int max_retries = 20;
         constexpr int retry_interval_ms = 500;
-        HWND target_hwnd = nullptr;
+        HWND found_hwnd = nullptr;
 
         for (int retry = 0; retry < max_retries; ++retry) {
-          target_hwnd = find_window_by_title(window_title);
-          if (target_hwnd && IsWindow(target_hwnd) && IsWindowVisible(target_hwnd) && !IsIconic(target_hwnd)) {
+          found_hwnd = find_window_by_title(window_title);
+          if (found_hwnd && IsWindow(found_hwnd) && IsWindowVisible(found_hwnd) && !IsIconic(found_hwnd)) {
             break;
           }
-          target_hwnd = nullptr;
+          found_hwnd = nullptr;
 
           if (retry < max_retries - 1) {
             BOOST_LOG(info) << "Window not found yet: "sv << logging::quoted_name(window_title) << ", retrying in "sv << retry_interval_ms << "ms ("sv << (retry + 1) << "/"sv << max_retries << ")..."sv;
@@ -587,51 +611,54 @@ namespace platf::dxgi {
           }
         }
 
-        if (!target_hwnd) {
+        if (!found_hwnd) {
           BOOST_LOG(warning) << "Window not found or invalid after "sv << max_retries << " attempts: "sv << logging::quoted_name(window_title) << ". Falling back to display capture."sv;
           capture_window = false;
         }
         else {
           wchar_t actual_title[256] = {};
-          GetWindowTextW(target_hwnd, actual_title, std::size(actual_title));
+          GetWindowTextW(found_hwnd, actual_title, std::size(actual_title));
           BOOST_LOG(info) << "Capturing window: "sv << logging::quoted_name(platf::to_utf8(actual_title)) << " (searched for: "sv << logging::quoted_name(window_title) << ")";
 
-          // Maximize the window first for better capture experience
-          if (!IsZoomed(target_hwnd)) {
+          // Maximize the window first for better capture experience (upstream global window capture only)
+          if (!IsZoomed(found_hwnd)) {
             BOOST_LOG(info) << "Maximizing window for capture..."sv;
-            ShowWindow(target_hwnd, SW_MAXIMIZE);
+            ShowWindow(found_hwnd, SW_MAXIMIZE);
             Sleep(500);
           }
 
-          SetForegroundWindow(target_hwnd);
+          SetForegroundWindow(found_hwnd);
           Sleep(100);
-
-          if (FAILED(status = capture_factory->CreateForWindow(target_hwnd, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
-            BOOST_LOG(error) << "Failed to create capture item for window [0x"sv << util::hex(status).to_string_view() << ']';
-            return -1;
-          }
-
-          captured_window_hwnd = target_hwnd;
-          // A window can move between monitors while this capture stays open.
-          // It has no fixed current monitor for display-scale control.
-          display->captures_monitor = false;
-
-          auto window_size = item.Size();
-          window_capture_width = static_cast<int>(window_size.Width);
-          window_capture_height = static_cast<int>(window_size.Height);
-
-          // Log window details for debugging
-          RECT window_rect = {}, client_rect = {};
-          if (GetWindowRect(target_hwnd, &window_rect) && GetClientRect(target_hwnd, &client_rect)) {
-            BOOST_LOG(info) << "Window geometry - Window: "sv
-                            << (window_rect.right - window_rect.left) << 'x' << (window_rect.bottom - window_rect.top)
-                            << ", Client: "sv << (client_rect.right - client_rect.left) << 'x' << (client_rect.bottom - client_rect.top)
-                            << ", WGC initial: "sv << window_capture_width << 'x' << window_capture_height
-                            << ", Display: "sv << display->width << 'x' << display->height;
-          }
-
-          BOOST_LOG(info) << "Window capture initialized with size: "sv << window_capture_width << 'x' << window_capture_height;
+          target_hwnd = found_hwnd;
         }
+      }
+
+      if (capture_window && target_hwnd) {
+        if (FAILED(status = capture_factory->CreateForWindow(target_hwnd, winrt::guid_of<winrt::IGraphicsCaptureItem>(), winrt::put_abi(item)))) {
+          BOOST_LOG(error) << "Failed to create capture item for window [0x"sv << util::hex(status).to_string_view() << ']';
+          return -1;
+        }
+
+        captured_window_hwnd = target_hwnd;
+        // A window can move between monitors while this capture stays open.
+        // It has no fixed current monitor for display-scale control.
+        display->captures_monitor = false;
+
+        auto window_size = item.Size();
+        window_capture_width = static_cast<int>(window_size.Width);
+        window_capture_height = static_cast<int>(window_size.Height);
+
+        // Log window details for debugging
+        RECT window_rect = {}, client_rect = {};
+        if (GetWindowRect(target_hwnd, &window_rect) && GetClientRect(target_hwnd, &client_rect)) {
+          BOOST_LOG(info) << "Window geometry - Window: "sv
+                          << (window_rect.right - window_rect.left) << 'x' << (window_rect.bottom - window_rect.top)
+                          << ", Client: "sv << (client_rect.right - client_rect.left) << 'x' << (client_rect.bottom - client_rect.top)
+                          << ", WGC initial: "sv << window_capture_width << 'x' << window_capture_height
+                          << ", Display: "sv << display->width << 'x' << display->height;
+        }
+
+        BOOST_LOG(info) << "Window capture initialized with size: "sv << window_capture_width << 'x' << window_capture_height;
       }
     }
 
@@ -663,6 +690,10 @@ namespace platf::dxgi {
 
     // Use the actual capture item size for frame pool creation
     auto item_size = item.Size();
+    if (captured_window_hwnd != nullptr) {
+      window_capture_width = static_cast<int>(item_size.Width);
+      window_capture_height = static_cast<int>(item_size.Height);
+    }
 
     try {
       frame_pool = winrt::Direct3D11CaptureFramePool::CreateFreeThreaded(uwp_device, static_cast<winrt::Windows::Graphics::DirectX::DirectXPixelFormat>(display->capture_format), 2, item_size);
@@ -838,6 +869,10 @@ namespace platf::dxgi {
     if (IsWindow(captured_window_hwnd) == FALSE) {
       return false;
     }
+    // Window-stream targets stay valid while minimized/hidden: capture waits for restore instead.
+    if (window_stream_target) {
+      return true;
+    }
     // Check if window is minimized - minimized windows may not capture properly
     if (IsIconic(captured_window_hwnd) != FALSE) {
       return false;
@@ -847,6 +882,21 @@ namespace platf::dxgi {
       return false;
     }
     return true;
+  }
+
+  bool
+  wgc_capture_t::window_item_size_changed() const {
+    if (!window_stream_target || !captured_window_hwnd || item == nullptr) {
+      return false;
+    }
+    try {
+      const auto item_size = item.Size();
+      return static_cast<int>(item_size.Width) != window_capture_width ||
+             static_cast<int>(item_size.Height) != window_capture_height;
+    }
+    catch (winrt::hresult_error &) {
+      return true;
+    }
   }
 
   std::shared_ptr<img_t>
@@ -896,6 +946,31 @@ namespace platf::dxgi {
    */
   capture_e
   display_wgc_ram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+    if (dup.window_stream_target && dup.captured_window_hwnd) {
+      HWND hwnd = dup.captured_window_hwnd;
+      if (!IsWindow(hwnd)) {
+        BOOST_LOG(info) << "Window stream target was destroyed; ending capture"sv;
+        return capture_e::error;
+      }
+      if (IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
+        if (!dup.window_paused) {
+          dup.window_paused = true;
+          BOOST_LOG(info) << "Window stream target minimized/hidden; holding session until restored"sv;
+        }
+        dup.release_frame();
+        return capture_e::timeout;
+      }
+      if (dup.window_paused) {
+        dup.window_paused = false;
+        BOOST_LOG(info) << "Window stream target restored; re-applying stage placement and rebuilding capture"sv;
+        window_stream::on_window_restored(reinterpret_cast<std::uintptr_t>(hwnd));
+        return capture_e::reinit;
+      }
+      if (dup.window_item_size_changed()) {
+        BOOST_LOG(info) << "Window stream target resized; rebuilding capture"sv;
+        return capture_e::reinit;
+      }
+    }
     // Check if window is still valid (if capturing a window)
     if (!dup.is_window_valid()) {
       BOOST_LOG(warning) << "Captured window is no longer valid, reinitializing capture"sv;
@@ -936,6 +1011,10 @@ namespace platf::dxgi {
         dup.window_capture_height = frame_height;
         // Reset texture to force recreation with new size
         texture.reset();
+        if (dup.window_stream_target) {
+          // Rebuild the WGC item/frame pool and let the session recompute its encoding resolution.
+          return capture_e::reinit;
+        }
       }
     }
     else {

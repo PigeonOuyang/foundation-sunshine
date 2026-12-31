@@ -897,6 +897,11 @@ namespace rtsp_stream {
       _launch_sessions.erase(launch_session_id);
     }
 
+    std::size_t
+    clear_window_stream_sessions() {
+      return _launch_sessions.erase_window_stream_sessions();
+    }
+
     /**
      * @brief Get the number of active sessions.
      * @return Count of active sessions.
@@ -1135,6 +1140,11 @@ namespace rtsp_stream {
   void
   launch_session_clear(uint32_t launch_session_id) {
     server.session_clear(launch_session_id);
+  }
+
+  std::size_t
+  clear_window_stream_launch_sessions() {
+    return server.clear_window_stream_sessions();
   }
 
   int

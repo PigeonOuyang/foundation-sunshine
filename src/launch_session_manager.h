@@ -84,6 +84,10 @@ namespace rtsp_stream {
 
     std::size_t erase_client(std::string_view client_uuid);
 
+    /** Drop pending window-stream tickets so their stage leases release immediately. */
+    std::size_t
+    erase_window_stream_sessions();
+
     std::size_t
     prune(clock_t::time_point now = clock_t::now());
 

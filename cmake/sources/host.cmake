@@ -211,6 +211,7 @@ set(SUNSHINE_HOST_SOURCES
     src/nvhttp/pairing_pending.cpp src/nvhttp/pairing_pending.h
     src/nvhttp/preset_pin.cpp
     src/nvhttp/sessions.cpp src/nvhttp/sessions.h
+    src/nvhttp/window_stream.cpp src/nvhttp/window_stream.h
 
     # src/streaming
     src/streaming/abr.cpp src/streaming/abr.h

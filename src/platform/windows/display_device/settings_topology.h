@@ -67,6 +67,19 @@ namespace display_device {
   get_newly_enabled_devices_from_topology(const active_topology_t &previous_topology, const active_topology_t &new_topology);
 
   /**
+   * @brief Keep the protected SpaceOS Stage display in a non-empty topology.
+   *
+   * The independent SpaceOS Stage display is a persistent, protected display used for
+   * window streaming. Sunshine upstream VDD/display preparation must never disable or remove
+   * it. If the stage exists in Windows but is absent from the supplied topology,
+   * it is appended as its own extended group.
+   *
+   * @param topology Topology to protect in place.
+   */
+  void
+  ensure_stage_in_topology(active_topology_t &topology);
+
+  /**
    * @brief Check whether the active topology contains only the supplied VDD device.
    * @param topology Topology to inspect.
    * @param vdd_device_id Device id of the VDD.

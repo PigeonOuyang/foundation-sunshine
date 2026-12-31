@@ -53,6 +53,7 @@
 #ifdef _WIN32
   #include "platform/windows/misc.h"
   #include "platform/windows/win_dark_mode.h"
+  #include "platform/windows/window_stage.h"
   #include "spatial_audio/mat_capture_process.h"
 #endif
 
@@ -543,6 +544,13 @@ main(int argc, char *argv[]) {
     BOOST_LOG(warning) << "Safe mode: the previous starts ended within "sv << startup_guard.policy().stable_after_s << " s or hung in the graphics driver "sv
                        << startup_guard.policy().loop_threshold << " times in a row; the encoder check and the display recovery of the start are skipped"sv;
   }
+
+#ifdef _WIN32
+  // The independent SpaceOS Stage display is created only on demand when a window is
+  // pulled out to the stage, and released when window streaming stops. Clean up any
+  // leftover stage from an unclean previous host shutdown at startup.
+  window_stage::deactivate_stage();
+#endif
 
   // The second and later passes of the uploader find what a crash left; the first waits out the start. SUNSHINE_TEST_CRASH makes this process
   // fail on purpose (tests only), after the handlers and the consent are in place.

@@ -76,6 +76,7 @@
 #include "nvhttp/network_probe.h"
 #include "nvhttp/pairing.h"
 #include "nvhttp/sessions.h"
+#include "nvhttp/window_stream.h"
 #include "nvhttp_stream_start.h"
 #include "platform/common.h"
 #include "remote_connect/service.h"
@@ -92,6 +93,7 @@
 #include "video.h"
 #include "webhook/webhook.h"
 #ifdef _WIN32
+  #include "platform/windows/window_stream.h"
   #include "usb_stream_tunnel.h"
 #endif
 
@@ -397,9 +399,29 @@ namespace nvhttp {
     return launch_session;
   }
 
+#ifdef _WIN32
+  bool
+  is_window_stream_args(const args_t &args, std::uintptr_t *hwnd_out = nullptr) {
+    const auto it = args.find("display_name");
+    if (it == args.end() || !window_stream::is_window_target(it->second)) {
+      return false;
+    }
+    if (hwnd_out) {
+      const auto parsed = window_stream::parse_target(it->second);
+      *hwnd_out = parsed ? *parsed : 0;
+    }
+    return true;
+  }
+#endif
+
   bool
   bind_physical_screen(pt::ptree &tree, rtsp_stream::launch_session_t &launch_session, std::string_view result_node) {
 #ifdef _WIN32
+    // Window-stream sessions do not own the display stack; never bind VDD/privacy screen state for them.
+    if (auto it = launch_session.env.find("SUNSHINE_CLIENT_DISPLAY_NAME"); it != launch_session.env.end() &&
+        window_stream::is_window_target(it->to_string())) {
+      return true;
+    }
     if (!display_device::session_t::get().bind_privacy_screen(launch_session)) {
       tree.put("root.<xmlattr>.status_code", 409);
       tree.put("root.<xmlattr>.status_message", "The current stream cannot share the requested physical screen mode. Disconnect it before changing modes.");
@@ -715,30 +737,50 @@ namespace nvhttp {
     const auto physical_screen_mode = read_physical_screen_mode(args, tree, result_path);
     if (!physical_screen_mode) return;
 
-    auto current_appid = proc::proc.running();
-    if (current_appid > 0) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
-
-      return;
+    // `display_name: winid:<HWND>` selects a window-streaming session: no PC application is
+    // started or stopped, and no display/VDD/mode preparation or restore is performed.
+    bool window_session = false;
+    std::uintptr_t window_hwnd = 0;
+#ifdef _WIN32
+    window_session = is_window_stream_args(args, &window_hwnd);
+    if (window_session) {
+      if (!window_hwnd || !window_stream::is_alive(window_hwnd)) {
+        BOOST_LOG(error) << "Window stream launch failed: target window is invalid or gone"sv;
+        tree.put(result_path, 0);
+        tree.put("root.<xmlattr>.status_code", 400);
+        tree.put("root.<xmlattr>.status_message", "Window not found or no longer valid");
+        return;
+      }
     }
+#endif
 
-    // Early validation of AppID to prevent starting VDD or other expensive operations
-    // if the requested app does not exist.
-    const auto id = std::to_string(appid);
-    const auto app = std::find_if(apps.begin(), apps.end(), [&](const auto &candidate) { return candidate.id == id; });
-    if (app == apps.end() || app->name.empty()) {
-      tree.put("root.resume", 0);
-      tree.put("root.<xmlattr>.status_code", 404);
-      tree.put("root.<xmlattr>.status_message", "App not found");
-      BOOST_LOG(error) << "Launch couldn't find app with ID ["sv << appid << ']';
-      return;
+    auto app = apps.end();
+    if (!window_session) {
+      auto current_appid = proc::proc.running();
+      if (current_appid > 0) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 400);
+        tree.put("root.<xmlattr>.status_message", "An app is already running on this host");
+
+        return;
+      }
+
+      // Early validation of AppID to prevent starting VDD or other expensive operations
+      // if the requested app does not exist.
+      const auto id = std::to_string(appid);
+      app = std::find_if(apps.begin(), apps.end(), [&](const auto &candidate) { return candidate.id == id; });
+      if (app == apps.end() || app->name.empty()) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 404);
+        tree.put("root.<xmlattr>.status_message", "App not found");
+        BOOST_LOG(error) << "Launch couldn't find app with ID ["sv << appid << ']';
+        return;
+      }
     }
 
     // The launch is accepted: the Panel hears about it now, before the display and encoder setup (seconds), so its window is ready when the display is.
     // Whatever ends this request without the app taking the announcement over withdraws it.
-    const bool splash_announced = appid > 0 && launch_splash::announce(*app);
+    const bool splash_announced = !window_session && app != apps.end() && appid > 0 && launch_splash::announce(*app);
     auto withdraw_splash = util::fail_guard([&]() {
       if (splash_announced) {
         launch_splash::cancel_announced();
@@ -747,15 +789,33 @@ namespace nvhttp {
 
     if (args.contains("localAudioPlayMode")) host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     const bool no_active_sessions = !rtsp_stream::session_starting_or_active();
-    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, &*app);
+    const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, window_session ? nullptr : &*app);
     if (!launch_session) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 500);
       tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
       return;
     }
+#ifdef _WIN32
+    if (window_session) {
+      launch_session->env["SUNSHINE_CLIENT_DISPLAY_NAME"] = window_stream::make_target(window_hwnd);
+      launch_session->use_vdd = false;
+      launch_session->physical_screen_mode = display_device::physical_screen_mode_e::follow_host;
+      launch_session->window_stream_lease = window_stream::acquire(window_hwnd);
+      if (!launch_session->window_stream_lease) {
+        tree.put(result_path, 0);
+        tree.put("root.<xmlattr>.status_code", 500);
+        tree.put("root.<xmlattr>.status_message", "Failed to prepare the target window for streaming");
+        return;
+      }
+      // The encoder chosen at startup remains valid; probe only if no encoder has been published yet.
+      if (video::active_encoder_name().empty()) {
+        (void) video::probe_encoders();
+      }
+    }
+#endif
     const rtsp_stream::launch_preparation_guard_t launch_preparation;
-    if (!no_active_sessions && !bind_physical_screen(tree, *launch_session, result_node)) return;
+    if (!no_active_sessions && !window_session && !bind_physical_screen(tree, *launch_session, result_node)) return;
     launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     const auto fingerprint_match = client_fingerprint::match_client(args);
     launch_session->highly_suspected_unknown_client = fingerprint_match.suspicious;
@@ -788,7 +848,7 @@ namespace nvhttp {
                          << ", rule_source=" << fingerprint_match.source << ']';
     }
 
-    if (no_active_sessions) {
+    if (!window_session && no_active_sessions) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should to be done before probing encoders as it could
       // change display device's state.
@@ -819,13 +879,14 @@ namespace nvhttp {
 
 #ifdef _WIN32
     launch_session->touch_keyboard_lease = touch_kb::acquire(touch_keyboard_intent);
-    if (display_device::resolve_display_intent(config::video, *launch_session).target ==
-        display_device::display_intent_t::target_e::vdd) {
+    if (!window_session &&
+        display_device::resolve_display_intent(config::video, *launch_session).target ==
+          display_device::display_intent_t::target_e::vdd) {
       launch_session->nvidia_vsync_lease = nvprefs_instance.acquire_vsync();
     }
 #endif
 
-    if (appid > 0) {
+    if (!window_session && appid > 0 && app != apps.end()) {
       auto err = proc::proc.execute_if_idle(*app, launch_session);
       if (err) {
         tree.put("root.<xmlattr>.status_code", err);
@@ -848,7 +909,7 @@ namespace nvhttp {
     if (!register_launch_ticket(tree, launch_session, result_node)) {
       // The application was started solely for this launch request. Roll it
       // back if the bounded ticket registry cannot publish the handshake.
-      if (appid > 0 && proc::proc.running() == appid) {
+      if (!window_session && appid > 0 && proc::proc.running() == appid) {
         proc::proc.terminate();
       }
       return;
@@ -882,7 +943,7 @@ namespace nvhttp {
         .client_name = launch_session->client_name,
         .client_ip = net::addr_to_normalized_string(request->remote_endpoint().address()),
         .server_ip = net::addr_to_normalized_string(request->local_endpoint().address()),
-        .app_name = app->name,
+        .app_name = app != apps.end() ? app->name : std::string { "Window" },
         .app_id = appid,
         .session_id = std::to_string(launch_session->id),
         .extra_data = std::move(extra_data) });
@@ -1026,6 +1087,64 @@ namespace nvhttp {
 
       return;
     }
+
+#ifdef _WIN32
+    {
+      std::uintptr_t window_hwnd = 0;
+      if (is_window_stream_args(args, &window_hwnd)) {
+        if (!window_hwnd || !window_stream::is_alive(window_hwnd)) {
+          BOOST_LOG(error) << "Window stream resume failed: target window is invalid or gone"sv;
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 400);
+          tree.put("root.<xmlattr>.status_message", "Window not found or no longer valid");
+          return;
+        }
+        const auto physical_screen_mode = read_physical_screen_mode(args, tree, "root.resume");
+        if (!physical_screen_mode) return;
+        if (args.find("localAudioPlayMode"s) != std::end(args)) {
+          host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
+        }
+        const auto launch_session = make_launch_session(host_audio, args, *physical_screen_mode, nullptr);
+        if (!launch_session) {
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 500);
+          tree.put("root.<xmlattr>.status_message", "Failed to generate launch session credentials");
+          return;
+        }
+        launch_session->env["SUNSHINE_CLIENT_DISPLAY_NAME"] = window_stream::make_target(window_hwnd);
+        launch_session->use_vdd = false;
+        launch_session->physical_screen_mode = display_device::physical_screen_mode_e::follow_host;
+        launch_session->rtsp_peer_address = net::addr_to_normalized_string(request->remote_endpoint().address());
+        const std::string client_cert_uuid = get_client_cert_uuid_from_request(request);
+        if (!client_cert_uuid.empty()) {
+          launch_session->client_cert_uuid = client_cert_uuid;
+          launch_session->env["SUNSHINE_CLIENT_CERT_UUID"] = client_cert_uuid;
+          resolve_session_client_name(*launch_session);
+        }
+        launch_session->window_stream_lease = window_stream::acquire(window_hwnd);
+        if (!launch_session->window_stream_lease) {
+          tree.put("root.resume", 0);
+          tree.put("root.<xmlattr>.status_code", 500);
+          tree.put("root.<xmlattr>.status_message", "Failed to prepare the target window for streaming");
+          return;
+        }
+        if (video::active_encoder_name().empty()) {
+          (void) video::probe_encoders();
+        }
+        if (!register_launch_ticket(tree, launch_session, "resume")) {
+          return;
+        }
+        tree.put("root.<xmlattr>.status_code", 200);
+        tree.put("root.sessionUrl0", launch_session->rtsp_url_scheme +
+                                       net::addr_to_url_escaped_string(request->local_endpoint().address()) + ':' +
+                                       std::to_string(net::map_port(rtsp_stream::RTSP_SETUP_PORT)));
+        tree.put("root.resume", 1);
+        BOOST_LOG(info) << "Window stream resume accepted for window " << window_hwnd
+                        << " [session=" << launch_session->id << ']';
+        return;
+      }
+    }
+#endif
 
     const auto expected = find_arg(args, "resumeInstance");
     const auto snapshot = proc::proc.resume_target(expected.has_value());
@@ -1264,6 +1383,7 @@ namespace nvhttp {
     // GameStream 的 /cancel 表示退出当前应用，而普通断开由 RTSP/控制通道处理。
     // 清理可能需要等待编码器和应用退出，不能阻塞 NVHTTP 工作线程。
     stream::session::request_global_cancel("Global app cancel"sv);
+    rtsp_stream::clear_window_stream_launch_sessions();
   }
 
   void
@@ -1473,6 +1593,11 @@ namespace nvhttp {
       };
     https_server.resource["^/appasset$"]["GET"] = apps::asset;
     https_server.resource["^/displays$"]["GET"] = display_control::get_displays;
+    // Window streaming: list top-level windows, window icon PNG and minimize/restore/close actions.
+    https_server.resource["^/windows$"]["GET"] = window_http::list_windows;
+    https_server.resource["^/window-icon$"]["GET"] = window_http::window_icon;
+    https_server.resource["^/window-frame$"]["GET"] = window_http::window_frame;
+    https_server.resource["^/window/action$"]["POST"] = window_http::window_action;
     https_server.resource["^/display-scale-options$"]["GET"] = display_scale::get_options;
     https_server.resource["^/display-scale$"]["POST"] = display_scale::set;
     https_server.resource["^/rotate-display$"]["GET"] = display_control::rotate;

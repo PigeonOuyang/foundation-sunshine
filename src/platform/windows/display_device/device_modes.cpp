@@ -1,5 +1,6 @@
 // local includes
 #include "src/logging.h"
+#include "src/platform/windows/window_stage.h"
 #include "windows_utils.h"
 
 namespace display_device {
@@ -259,8 +260,22 @@ namespace display_device {
       return false;
     }
 
+    // Never alter the mode of the protected SpaceOS Stage display.
+    device_display_mode_map_t effective_modes;
+    for (const auto &[device_id, mode] : modes) {
+      if (window_stage::is_stage_device_id(device_id)) {
+        BOOST_LOG(debug) << "Ignoring display mode change for protected SpaceOS Stage display: " << device_id;
+        continue;
+      }
+      effective_modes.emplace(device_id, mode);
+    }
+    if (effective_modes.empty()) {
+      BOOST_LOG(debug) << "No display mode changes for non-stage displays";
+      return true;
+    }
+
     std::unordered_set<std::string> device_ids;
-    for (const auto &[device_id, _] : modes) {
+    for (const auto &[device_id, _] : effective_modes) {
       if (!device_ids.insert(device_id).second) {
         // Sanity check since, it's technically not possible with unordered map to have duplicate keys
         BOOST_LOG(error) << "Duplicate device id provided: " << device_id << "!";
@@ -299,10 +314,10 @@ namespace display_device {
     }
 
     constexpr bool allow_changes { true };
-    const bool first_attempt_ok { do_set_modes(modes, allow_changes) };
+    const bool first_attempt_ok { do_set_modes(effective_modes, allow_changes) };
 
     auto current_modes { get_current_display_modes(device_ids) };
-    if (first_attempt_ok && display_modes_match(current_modes, modes)) {
+    if (first_attempt_ok && display_modes_match(current_modes, effective_modes)) {
       return true;
     }
 
@@ -317,9 +332,9 @@ namespace display_device {
     // resolution to be selected, we actually need to omit SDC_ALLOW_CHANGES
     // flag.
     BOOST_LOG(info) << "Failed to change display modes using Windows recommended modes, trying to set modes more strictly!";
-    if (do_set_modes(modes, !allow_changes)) {
+    if (do_set_modes(effective_modes, !allow_changes)) {
       current_modes = get_current_display_modes(device_ids);
-      if (display_modes_match(current_modes, modes)) {
+      if (display_modes_match(current_modes, effective_modes)) {
         return true;
       }
     }

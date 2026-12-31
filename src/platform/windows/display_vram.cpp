@@ -26,6 +26,7 @@ extern "C" {
 }
 
 #include "display.h"
+#include "window_stream.h"
 #include "src/image_enhancement/config.h"
 #include "display_cursor.h"
 #include "display_vram_internal.h"
@@ -1169,8 +1170,23 @@ namespace platf::dxgi {
       auto out_width = width;
       auto out_height = height;
 
-      float in_width = display->width;
-      float in_height = display->height;
+      // Use the capture source size (for a WGC window session this is the target
+      // window's frame size, not the monitor resolution) so the aspect-fit viewport
+      // matches the actual input frame and never letterboxes due to the main display mode.
+      int capture_width = display ? display->width : width;
+      int capture_height = display ? display->height : height;
+      if (display) {
+        int reported_width = 0;
+        int reported_height = 0;
+        display->get_capture_size(reported_width, reported_height);
+        if (reported_width > 0 && reported_height > 0) {
+          capture_width = reported_width;
+          capture_height = reported_height;
+        }
+      }
+
+      float in_width = capture_width;
+      float in_height = capture_height;
 
       // Ensure aspect ratio is maintained
       auto scalar = std::fminf(out_width / in_width, out_height / in_height);
@@ -4679,6 +4695,31 @@ namespace platf::dxgi {
    */
   capture_e
   display_wgc_vram_t::snapshot(const pull_free_image_cb_t &pull_free_image_cb, std::shared_ptr<platf::img_t> &img_out, std::chrono::milliseconds timeout, bool cursor_visible) {
+    if (dup.window_stream_target && dup.captured_window_hwnd) {
+      HWND hwnd = dup.captured_window_hwnd;
+      if (!IsWindow(hwnd)) {
+        BOOST_LOG(info) << "Window stream target was destroyed; ending capture"sv;
+        return capture_e::error;
+      }
+      if (IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
+        if (!dup.window_paused) {
+          dup.window_paused = true;
+          BOOST_LOG(info) << "Window stream target minimized/hidden; holding session until restored"sv;
+        }
+        dup.release_frame();
+        return capture_e::timeout;
+      }
+      if (dup.window_paused) {
+        dup.window_paused = false;
+        BOOST_LOG(info) << "Window stream target restored; re-applying stage placement and rebuilding capture"sv;
+        window_stream::on_window_restored(reinterpret_cast<std::uintptr_t>(hwnd));
+        return capture_e::reinit;
+      }
+      if (dup.window_item_size_changed()) {
+        BOOST_LOG(info) << "Window stream target resized; rebuilding capture"sv;
+        return capture_e::reinit;
+      }
+    }
     // Check if window is still valid (if capturing a window)
     // If window becomes invalid (closed, minimized, hidden), fall back to display capture
     if (!dup.is_window_valid()) {

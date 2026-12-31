@@ -21,6 +21,7 @@
   #include "src/platform/windows/display_device/settings_topology.h"
   #include "src/platform/windows/privacy_screen.h"
   #include "src/platform/windows/vulkan_hdr_bridge_session.h"
+  #include "src/platform/windows/window_stage.h"
   #include "src/stream.h"
 #endif
 #include "src/process.h"
@@ -756,12 +757,16 @@ namespace display_device {
 #ifdef _WIN32
       if (protect_topology) {
         const auto mode = intent.privacy_artwork ? physical_screen_mode_e::artwork : physical_screen_mode_e::off;
-        if (mode == physical_screen_mode_e::off &&
-            get_current_topology() != active_topology_t { { parsed_config->device_id } }) {
-          restore_state_impl(revert_reason_e::config_cleanup);
-          return { configure_result_t::result_e::topology_fail,
-            "Windows did not confirm that only the virtual display is active.",
-            "Check the console display layout and reconnect." };
+        if (mode == physical_screen_mode_e::off) {
+          // The protected SpaceOS Stage display stays active in exclusive VDD mode.
+          active_topology_t expected_topology { { parsed_config->device_id } };
+          ensure_stage_in_topology(expected_topology);
+          if (!is_topology_the_same(get_current_topology(), expected_topology)) {
+            restore_state_impl(revert_reason_e::config_cleanup);
+            return { configure_result_t::result_e::topology_fail,
+              "Windows did not confirm that only the virtual display is active.",
+              "Check the console display layout and reconnect." };
+          }
         }
         const auto &display_id = parsed_config->device_id;
         std::string failure;
@@ -1311,6 +1316,12 @@ namespace display_device {
 
     // 普通显示配置保留原有 VDD 清理流程。
     const auto vdd_id = display_device::find_device_by_friendlyname(ZAKO_NAME);
+#ifdef _WIN32
+    // The SpaceOS Stage display is hidden from enumeration but is still an active display.
+    const bool stage_active = window_stage::find_active_stage().has_value();
+#else
+    const bool stage_active = false;
+#endif
     // 常驻模式：只影响 VDD 是否销毁，不影响拓扑恢复
     const bool is_keep_enabled = config::video.vdd_keep_enabled;
 
@@ -1335,7 +1346,7 @@ namespace display_device {
       // 无头主机自动创建检查
       if (reason == revert_reason_e::stream_ended && config::video.vdd_headless_create_enabled) {
         auto devices = display_device::enum_available_devices();
-        if (devices.empty()) {
+        if (devices.empty() && !stage_active) {
           BOOST_LOG(info) << "无头主机检测：未找到显示设备，自动创建基地显示器";
           create_vdd_monitor("");
           constexpr int max_attempts = 5;
@@ -1401,6 +1412,11 @@ namespace display_device {
       if (should_destroy && config::video.vdd_headless_create_enabled) {
         auto devices = display_device::enum_available_devices();
         bool only_vdd = (devices.size() == 1 && devices.count(vdd_id));
+        if (only_vdd && stage_active) {
+          // The hidden SpaceOS Stage display remains active, so destroying the Sunshine upstream VDD
+          // does not leave the host headless.
+          only_vdd = false;
+        }
         if (only_vdd || devices.empty()) {
           BOOST_LOG(info) << "无头主机检测：VDD 是唯一显示设备，跳过销毁";
           should_destroy = false;

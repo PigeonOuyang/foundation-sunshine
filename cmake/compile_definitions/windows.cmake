@@ -277,6 +277,10 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/pyrowave/transport.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/window_stream.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/window_stream.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/window_stage.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/window_stage.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_amd.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vdd.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vdd_vram.cpp"
@@ -354,6 +358,7 @@ list(PREPEND PLATFORM_LIBRARIES
         wsock32
         wlanapi
         wtsapi32
+        windowscodecs
 )
 
 if(SUNSHINE_ENABLE_TRAY AND SUNSHINE_ENABLE_LEGACY_TRAY)

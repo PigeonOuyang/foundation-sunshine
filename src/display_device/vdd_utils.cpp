@@ -34,7 +34,9 @@
 #include "src/file_handler.h"
 #include "src/platform/common.h"
 #include "src/platform/run_command.h"
+#include "src/platform/windows/display_device/settings_topology.h"
 #include "src/platform/windows/display_device/windows_utils.h"
+#include "src/platform/windows/window_stage.h"
 #include "src/rtsp.h"
 #include "src/tray/system_tray.h"
 #include "src/tray/system_tray_i18n.h"
@@ -93,7 +95,8 @@ namespace display_device {
           const auto friendly_name = device_it != devices.end() ?
                                        device_it->second.friendly_name :
                                        get_display_friendly_name(device_id);
-          if (friendly_name != ZAKO_NAME && included.insert(device_id).second) {
+          if (friendly_name != ZAKO_NAME && !window_stage::is_stage_friendly_name(friendly_name) &&
+              included.insert(device_id).second) {
             ordered_devices.push_back(device_id);
           }
         };
@@ -905,6 +908,7 @@ namespace display_device {
           }
         }
         new_topology.push_back({ device_id });
+        ensure_stage_in_topology(new_topology);
 
         if (!is_topology_valid(new_topology) || !set_topology(new_topology)) {
           BOOST_LOG(error) << "Failed to add inactive VDD to the extended topology";
@@ -920,8 +924,12 @@ namespace display_device {
       bool is_vdd_only = (current_topology.size() == 1 && current_topology[0].size() == 1 && current_topology[0][0] == device_id);
 
       if (!is_duplicated && !is_vdd_only) {
-        BOOST_LOG(debug) << "VDD已经是扩展模式";
-        return true;
+        auto protected_topology = current_topology;
+        ensure_stage_in_topology(protected_topology);
+        if (is_topology_the_same(protected_topology, current_topology)) {
+          BOOST_LOG(debug) << "VDD已经是扩展模式";
+          return true;
+        }
       }
 
       BOOST_LOG(info) << "检测到VDD处于" << (is_vdd_only ? "仅启用" : "复制") << "模式，切换到扩展模式";
@@ -956,6 +964,7 @@ namespace display_device {
           BOOST_LOG(info) << "添加物理显示器到拓扑: " << physical_id;
         }
       }
+      ensure_stage_in_topology(new_topology);
 
       if (!is_topology_valid(new_topology) || !set_topology(new_topology)) {
         BOOST_LOG(error) << "设置拓扑失败";
@@ -1023,6 +1032,7 @@ namespace display_device {
       std::string original_primary_id;
       const auto is_active_physical_display = [](const device_info_t &info) {
         return info.friendly_name != ZAKO_NAME &&
+               !window_stage::is_stage_friendly_name(info.friendly_name) &&
                (info.device_state == device_state_e::active ||
                 info.device_state == device_state_e::primary);
       };
@@ -1112,6 +1122,10 @@ namespace display_device {
         default:
           return true;
       }
+
+      // The protected SpaceOS Stage display stays active alongside the Sunshine upstream VDD
+      // in every vdd_prep mode (including display_off / VDD-only secondary).
+      ensure_stage_in_topology(new_topology);
 
       if (!is_topology_valid(new_topology)) {
         BOOST_LOG(error) << "新拓扑无效";
