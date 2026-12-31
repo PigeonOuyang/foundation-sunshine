@@ -107,7 +107,7 @@ class PublishTest(unittest.TestCase):
         self.assertEqual((stable["publish_release"], stable["channel"], stable["stable"]), ("true", "stable", "true"))
         # the version and tag are the ones a push of the commit would get
         self.assertEqual(beta["release_tag"], stable["release_tag"])
-        self.assertRegex(stable["release_tag"], r"^v\d{4}\.\d+\.\d+$")
+        self.assertRegex(stable["release_tag"], r"^v\d{4}\.\d+\.\d+-spaceos$")
 
     def test_a_stable_publish_is_master_only_and_a_rehearsal_elsewhere(self):
         result, values = self.run_step("Setup Release (Manual)", PUBLISH="false", PUBLISH_STABLE="true", REF_NAME="fix/x")

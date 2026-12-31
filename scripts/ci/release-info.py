@@ -25,10 +25,11 @@ def compute(iso: str):
     month = str(stamp.month)
     day = f"{stamp.day:02d}"
     clock = f"{stamp.hour:02d}{stamp.minute:02d}{stamp.second:02d}"
-    version = f"{stamp.year}.{int(month)}{day}.{int(clock)}"
+    base_version = f"{stamp.year}.{int(month)}{day}.{int(clock)}"
+    version = f"{base_version}-spaceos"
     tag = f"v{version}"
     date_part = f"{int(month)}{day}"
-    asset_tag = f"v{stamp.year}.{int(date_part):04d}"
+    asset_tag = f"v{stamp.year}.{int(date_part):04d}-spaceos"
     return version, tag, asset_tag
 
 

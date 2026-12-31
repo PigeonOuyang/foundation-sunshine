@@ -473,16 +473,16 @@ namespace system_tray {
   #endif
   };
 
-  auto tray_star_project_cb = [](struct tray_menu *item) {
-    platf::open_url_in_browser("https://www.alkaidlab.com/");
+  auto tray_star_project_cb = [](struct tray_menu *) {
+    /* [PLACEHOLDER] 官网入口已禁用 */
   };
 
-  auto tray_visit_project_sunshine_cb = [](struct tray_menu *item) {
-    platf::open_url_in_browser("https://github.com/AlkaidLab/foundation-sunshine");
+  auto tray_visit_project_sunshine_cb = [](struct tray_menu *) {
+    platf::open_url_in_browser("https://github.com/PigeonOuyang/foundation-sunshine");
   };
 
-  auto tray_visit_project_moonlight_cb = [](struct tray_menu *item) {
-    platf::open_url_in_browser("https://github.com/qiin2333/moonlight-vplus");
+  auto tray_visit_project_moonlight_cb = [](struct tray_menu *) {
+    platf::open_url_in_browser("https://github.com/PigeonOuyang/moonlight-vplus-for-SpaceOS");
   };
 
 

@@ -1830,7 +1830,7 @@ jobs:
             YEAR="${BASH_REMATCH[1]}"
             DATE_PART="${BASH_REMATCH[2]}"
             DATE_PADDED=$(printf "%04d" "$DATE_PART")
-            NEWTAG="v${YEAR}.${DATE_PADDED}"
+            NEWTAG="v${YEAR}.${DATE_PADDED}-spaceos"
           fi
 
           # 重命名安装包和便携版
@@ -1917,7 +1917,9 @@ jobs:
       - name: Checkout the CI scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          sparse-checkout: scripts/ci
+          sparse-checkout: |
+            scripts/ci
+            .github/spaceos-release-notes.md
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -1935,7 +1937,13 @@ jobs:
           BODY: ${{ needs.setup_release.outputs.release_body }}
           COMMIT: ${{ needs.setup_release.outputs.release_commit }}
         shell: bash
-        run: bash scripts/ci/publish-prerelease.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          if [ -f .github/spaceos-release-notes.md ]; then
+            BODY="$(cat .github/spaceos-release-notes.md)"
+            export BODY
+          fi
+          bash scripts/ci/publish-prerelease.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The stable release: a full release marked Latest, created directly with the bot token so that its `release: published` event starts the
       # signing workflow. A tag that already has a release of any kind is an error (scripts/ci/publish-stable.sh): a stable build is a new
@@ -1950,7 +1958,13 @@ jobs:
           BODY: ${{ needs.setup_release.outputs.release_body }}
           COMMIT: ${{ needs.setup_release.outputs.release_commit }}
         shell: bash
-        run: bash scripts/ci/publish-stable.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          if [ -f .github/spaceos-release-notes.md ]; then
+            BODY="$(cat .github/spaceos-release-notes.md)"
+            export BODY
+          fi
+          bash scripts/ci/publish-stable.sh dist | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The single status check to require. `always()` is what keeps a failed or cancelled job from being skipped past: a job
   # whose dependency failed is skipped, and a skipped required check counts as passing.
