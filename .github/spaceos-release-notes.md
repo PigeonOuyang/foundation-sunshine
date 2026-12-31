@@ -14,7 +14,7 @@
 | 客户端版本 | 配套 PC 端 | 配套虚拟屏驱动 |
 | --- | --- | --- |
 | 原版（`spaceos` 分支） | 可直接使用上游 Foundation Sunshine，无需本 fork | 可直接使用上游 Zako HDR 驱动 |
-| 单窗口串流版（`feature/spaceos-window-streaming` 分支） | 需要本发布包（Foundation Sunshine SpaceOS） | 需要本 fork 的 ZakoVDD Stage 驱动（`v0.18.4-spaceos`） |
+| 单窗口串流版（`feature/spaceos-window-streaming` 分支） | 需要本发布包（Foundation Sunshine SpaceOS） | 需要本 fork 的 ZakoVDD 驱动（`v0.18.4`） |
 
 ### 安装说明
 
