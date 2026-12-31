@@ -326,11 +326,11 @@ jobs:
     outputs:
       # Whether this run publishes a pre-release: see "Automatic pre-releases" and the manual step below.
       publish_release: ${{ steps.auto_gate.outputs.publish || steps.setup_release_manual.outputs.publish_release }}
-      release_body: ${{ steps.filter_release_contributors.outputs.release_body || steps.setup_release_auto.outputs.release_body || steps.setup_release_manual.outputs.release_body }}
-      release_commit: ${{ steps.setup_release_auto.outputs.release_commit || steps.setup_release_manual.outputs.release_commit }}
-      release_generate_release_notes: ${{ steps.setup_release_auto.outputs.release_generate_release_notes || steps.setup_release_manual.outputs.release_generate_release_notes }}
-      release_tag: ${{ steps.setup_release_auto.outputs.release_tag || steps.setup_release_manual.outputs.release_tag }}
-      release_version: ${{ steps.setup_release_auto.outputs.release_version || steps.setup_release_manual.outputs.release_version }}
+      release_body: ${{ steps.filter_release_contributors.outputs.release_body || steps.setup_release_auto.outputs.release_body || steps.setup_release_fork.outputs.release_body || steps.setup_release_manual.outputs.release_body }}
+      release_commit: ${{ steps.setup_release_fork.outputs.release_commit || steps.setup_release_auto.outputs.release_commit || steps.setup_release_manual.outputs.release_commit }}
+      release_generate_release_notes: ${{ steps.setup_release_fork.outputs.release_generate_release_notes || steps.setup_release_auto.outputs.release_generate_release_notes || steps.setup_release_manual.outputs.release_generate_release_notes }}
+      release_tag: ${{ steps.setup_release_fork.outputs.release_tag || steps.setup_release_auto.outputs.release_tag || steps.setup_release_manual.outputs.release_tag }}
+      release_version: ${{ steps.setup_release_fork.outputs.release_version || steps.setup_release_auto.outputs.release_version || steps.setup_release_manual.outputs.release_version }}
       # The channel compiled into the binaries (build identity, SUNSHINE_BUILD_CHANNEL): stable only for a manual stable publish, beta for
       # every other published build, dev for the rest. Both Windows configure steps read it, so the compile shards and the build agree.
       build_channel: ${{ steps.auto_gate.outputs.channel || steps.setup_release_manual.outputs.channel }}
@@ -346,10 +346,27 @@ jobs:
 
       - name: Setup Release (Auto)
         id: setup_release_auto
-        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && github.repository == 'AlkaidLab/foundation-sunshine'
         uses: LizardByte/setup-release-action@v2025.426.225
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Release (Fork Auto)
+        id: setup_release_fork
+        if: (github.event_name == 'push' || github.event_name == 'pull_request') && github.repository != 'AlkaidLab/foundation-sunshine'
+        shell: bash
+        env:
+          COMMIT: ${{ github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release-info.py --output "$GITHUB_OUTPUT"
+          {
+            echo "publish_release=false"
+            echo "release_body=Fork build (${REF_NAME})"
+            echo "release_commit=${COMMIT}"
+            echo "release_generate_release_notes=false"
+          } >> "$GITHUB_OUTPUT"
 
       # A push to master builds, tests, packages and uploads the artifacts, but publishes a pre-release only when the repository
       # variable AUTO_PRERELEASE is "true" (unset by default). The version and tag are computed either way: the build identity
