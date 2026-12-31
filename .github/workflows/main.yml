@@ -1898,7 +1898,7 @@ jobs:
           name: ${{ needs.setup_release.outputs.release_tag }}.杂鱼
           prerelease: true
           tag: ${{ needs.setup_release.outputs.release_tag }}.杂鱼
-          token: ${{ secrets.GH_BOT_TOKEN }}
+          token: ${{ secrets.GH_BOT_TOKEN || github.token }}
 
   # Manual publication (Run workflow with publish=true or publish_stable=true, master only): the release is created by the GitHub CLI from the
   # artifacts of this run, in a job of its own so that the Windows job, which runs the build scripts of the commit, never
@@ -1945,7 +1945,7 @@ jobs:
         env:
           # The bot token, like the pre-release publisher: a release created with the workflow token starts no other workflow, and the
           # signing workflow (sign-and-repackage.yml, `release: published`) must start for a full release.
-          GH_TOKEN: ${{ secrets.GH_BOT_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_BOT_TOKEN || github.token }}
           TAG: ${{ needs.setup_release.outputs.release_tag }}.杂鱼
           BODY: ${{ needs.setup_release.outputs.release_body }}
           COMMIT: ${{ needs.setup_release.outputs.release_commit }}
