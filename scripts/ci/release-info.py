@@ -9,9 +9,10 @@ The master pipeline takes the version from the push event's commits[0].timestamp
     version = f"{year}.{int(month)}{day}.{int(hour + minute + second)}"        # month unpadded, day/h/m/s zero-padded text
     tag     = "v" + version
 
-The asset names use a shorter form of the tag (main.yml, "Rename release assets"): vYEAR.DATE with DATE padded to four
-digits. The merge-queue candidate build needs both before the commit is on master, so that the binary it builds carries
-exactly the version the later push would give it. Prints  release_version, release_tag, asset_tag  as key=value lines.
+The asset names use a shorter form of the tag (main.yml, "Rename release assets"): vYEAR.DATE-spaceos with DATE padded
+to four digits. The SpaceOS fork version appends "-spaceos" to the upstream date version. The merge-queue candidate build
+needs both before the commit is on master, so that the binary it builds carries exactly the version the later push would
+give it. Prints  release_version, release_tag, asset_tag  as key=value lines.
 """
 
 import argparse
