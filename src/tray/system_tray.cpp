@@ -474,7 +474,7 @@ namespace system_tray {
   };
 
   auto tray_star_project_cb = [](struct tray_menu *) {
-    /* [PLACEHOLDER] 官网入口已禁用 */
+    /* [PLACEHOLDER] 正式发布前先隐藏官网入口 */
   };
 
   auto tray_visit_project_sunshine_cb = [](struct tray_menu *) {
